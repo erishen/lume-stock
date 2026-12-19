@@ -183,11 +183,23 @@ class LumeEngine {
     final scripts = await ensureScripts();
     if (scripts == null) return null;
 
+    // 只给子进程它真正需要的：脚本入参 + 最小运行环境。
+    // Process.run 默认 includeParentEnvironment=true，会把宿主全部环境变量
+    // （代理配置、可能存在的 API key）灌进子进程；父环境的同名变量还会意外
+    // 覆盖脚本入参（例如父进程恰好设了 DATA_DIR）。
+    final host = Platform.environment;
+    final env = <String, String>{
+      ...?extraEnv,
+      for (final k in const ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR'])
+        k: ?host[k],
+    };
+
     final result =
         await Process.run(
           bin,
           ['$scripts/$script'],
-          environment: extraEnv,
+          environment: env,
+          includeParentEnvironment: false,
           stdoutEncoding: utf8,
           stderrEncoding: utf8,
         ).timeout(
