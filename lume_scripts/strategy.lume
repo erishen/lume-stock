@@ -1,0 +1,255 @@
+// strategy.lume —— 机器学习信号回测（GBDT + 时间分割样本外），stock-algo-lume
+// 回测链路的精简移植：技术面特征 → gbdt_fit 信号 → 等权 top-N 组合 → 净值/IC。
+// 与 stock-algo-lume 的差异：无 PIT 财务（本数据无财务列）、无组合行业上限/成本、
+// 单次 train/test 分割（60 日样本做完整 walk_forward 过紧）。口径：信号日收盘选股，
+// 持有至次日收盘（T+1 收益），每日再平衡。仅演示链路，不代表策略有效。
+// 输入：环境变量 DATA_DIR（index.json + ohlcv.json）。
+// 输出：一行 JSON { ok, latest, n_train, n_test, top_n, ic, metrics{...},
+//   equity[{t, nav, bench}], by_hold_note }。
+// 运行：DATA_DIR=... lume-core lume_scripts/strategy.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+func r4(v) { return round(v * 10000.0) / 10000.0; }
+func sma(src, n) {
+  let out = []; let acc = 0.0;
+  for (let i = 0; i < len(src); i = i + 1) {
+    acc = acc + f(src[i]);
+    if (i >= n) { acc = acc - f(src[i - n]); }
+    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
+  }
+  return out;
+}
+
+// 粗板块 → 索引（供哑变量；与 bundle_stock_data.py 的口径一致）。
+func sector_idx(name) {
+  let s = str(name);
+  if (s == "半导体") { return 0; }
+  if (s == "通信") { return 1; }
+  if (s == "软件") { return 2; }
+  if (s == "消费") { return 3; }
+  if (s == "周期") { return 4; }
+  if (s == "金融") { return 5; }
+  if (s == "制造") { return 6; }
+  return 7; // 其他
+}
+
+// 每只股票的指标序列（预计算）。
+let per = {};
+for (let s in stocks) {
+  let code = str(get(s, "code", ""));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let close = get(o, "close", []);
+  let high = get(o, "high", []);
+  let low = get(o, "low", []);
+  let turn = get(o, "turnover", []);
+  let n = len(close);
+  if (n < 30) { continue; }
+  let ma20 = sma(close, 20);
+  let rsi_ = rsi(close, 14);
+  let macd_ = macd(close, 12, 26, 9);
+  let hist = get(macd_, "hist", []);
+  // 20 日收益波动率（滚动）：前缀和 O(n)，替代原 O(n×20) 逐窗口重算。
+  // 收益 r_j = close[j]/close[j-1]-1（j≥1）；窗口 j∈[i-19,i] 的 20 个收益。
+  let vol20 = [];
+  let pref = []; let prefq = [];
+  let acc = 0.0; let accq = 0.0;
+  push(pref, 0.0); push(prefq, 0.0);
+  for (let i = 0; i < n; i = i + 1) {
+    let r = (i == 0) ? 0.0 : (f(close[i]) / f(close[i - 1]) - 1.0);
+    acc = acc + r; accq = accq + r * r;
+    push(pref, acc); push(prefq, accq);
+  }
+  for (let i = 0; i < n; i = i + 1) {
+    if (i < 20) { push(vol20, null); continue; }
+    let s = get(pref, i + 1) - get(pref, i - 19);
+    let sq = get(prefq, i + 1) - get(prefq, i - 19);
+    let m = s / 20.0;
+    let v = (sq - 20.0 * m * m) / 19.0;
+    push(vol20, sqrt(v) * 100.0);
+  }
+  put(per, code, { close: close, ma20: ma20, rsi: rsi_, hist: hist, vol20: vol20, turn: turn,
+    sector: sector_idx(get(s, "sector", "")) });
+}
+
+// 收集面板样本（按 day_idx 升序，天然有序）：特征 7 维 + 标签（未来 5 日收益）。
+let codes = keys(per);
+let n_stock = len(codes);
+let n_max = 0;
+for (let i = 0; i < n_stock; i = i + 1) {
+  let o = get(per, get(codes, i));
+  let m = len(get(o, "close", []));
+  if (m > n_max) { n_max = m; }
+}
+
+// 训练成本控制（大样本自适应，控 gbdt_fit 成本）：小样本(≤60只)保持默认
+// 参数——逐位对齐已提交的 36 只基准；大样本抽稀训练样本 + 降 GBDT 轮数。
+let large = n_stock > 60;
+let fit_rounds = large ? 10 : 30;
+let train_stride = 1;
+if (large) {
+  let cand = int((n_max - 25) * 0.6) * n_stock; // 训练样本约数
+  if (cand > 1500) { train_stride = int(cand / 1500) + 1; }
+}
+
+let samples = [];
+let day0 = 20;          // 特征起点（warmup）
+let day1 = n_max - 5;   // 标签需未来 5 日
+for (let i = 0; i < n_stock; i = i + 1) {
+  let code = get(codes, i);
+  let o = get(per, code);
+  let close = get(o, "close", []);
+  let n = len(close);
+  let ma20 = get(o, "ma20", []); let rsi_ = get(o, "rsi", []);
+  let hist = get(o, "hist", []); let vol20 = get(o, "vol20", []);
+  let turn = get(o, "turn", []); let sec = f(get(o, "sector", 7));
+  for (let di = day0; di < day1; di = di + 1) {
+    if (di + 5 >= n) { continue; }
+    let c = f(close[di]);
+    if (c <= 0.0) { continue; }
+    let mom5 = di >= 5 ? (c / f(close[di - 5]) - 1.0) : 0.0;
+    let ma = ma20[di]; let ma_ratio = ma != null and f(ma) > 0.0 ? (c / f(ma) - 1.0) : 0.0;
+    let rv = rsi_[di]; let frsi = rv != null ? f(rv) : 50.0;
+    let hv = hist[di]; let fmacd = hv != null ? f(hv) : 0.0;
+    let vv = vol20[di]; let fvol = vv != null ? f(vv) : 0.0;
+    let tv = turn[di]; let fturn = tv != null ? f(tv) : 0.0;
+    let y = f(close[di + 5]) / c - 1.0;
+    push(samples, {
+      di: di, code: code,
+      x: [mom5, ma_ratio, frsi, fmacd, fvol, fturn, sec],
+      y: y,
+    });
+  }
+}
+
+if (len(samples) < 20) {
+  print(json({ ok: false, error: "样本不足" }));
+} else {
+  // 按时间分割：前 60% 天训练，后 40% 天样本外测试。
+  let all_days = [];
+  let seen = {};
+  for (let i = 0; i < len(samples); i = i + 1) {
+    let dk = str(get(get(samples, i), "di"));
+    if (!get(seen, dk, false)) { push(all_days, int(dk)); put(seen, dk, true); }
+  }
+  let n_days = len(all_days);
+  let cut_idx = int(n_days * 0.6);
+  if (cut_idx < 2) { cut_idx = 2; }
+  let cut_day = get(all_days, cut_idx);
+
+  let Xtr = []; let ytr = [];
+  let Xte = []; let yte = [];
+  let test_keys = [];
+  let tcnt = 0;
+  for (let i = 0; i < len(samples); i = i + 1) {
+    let sp = get(samples, i);
+    if (sp.di < cut_day) {
+      if (train_stride > 1 and (tcnt % train_stride) != 0) { tcnt = tcnt + 1; continue; }
+      push(Xtr, sp.x); push(ytr, sp.y);
+      tcnt = tcnt + 1;
+    } else { push(Xte, sp.x); push(yte, sp.y); push(test_keys, { code: sp.code, di: sp.di }); }
+  }
+
+  if (len(Xtr) < 10 or len(Xte) < 5) {
+    print(json({ ok: false, error: "训练/测试样本不足" }));
+  } else {
+    let model = gbdt_fit(Xtr, ytr, fit_rounds, 4, 0.08, 5);
+    let pred = gbdt_predict(model, Xte);
+
+    // (code, di) → score 映射（回测按日选股用）。
+    let pred_map = {};
+    for (let i = 0; i < len(test_keys); i = i + 1) {
+      put(pred_map, str(get(get(test_keys, i), "code")) + ":" + str(get(get(test_keys, i), "di")), f(pred[i]));
+    }
+
+    // IC：测试集 score 与 未来 5 日收益 的 Pearson 相关。
+    let ms = 0.0; let my = 0.0; let nt = len(yte);
+    for (let i = 0; i < nt; i = i + 1) { ms = ms + f(pred[i]); my = my + f(yte[i]); }
+    ms = ms / nt; my = my / nt;
+    let cov = 0.0; let vs = 0.0; let vy = 0.0;
+    for (let i = 0; i < nt; i = i + 1) {
+      let ds = f(pred[i]) - ms; let dy = f(yte[i]) - my;
+      cov = cov + ds * dy; vs = vs + ds * ds; vy = vy + dy * dy;
+    }
+    let ic = vs > 0.0 and vy > 0.0 ? cov / (sqrt(vs) * sqrt(vy)) : 0.0;
+
+    // 样本外回测：按日选 score 降序 top5（标记已选），等权持有至次日。
+    let top_n = 5;
+    let nav = 1.0; let bench = 1.0;
+    let eq = [];
+    let wins = 0; let days_cnt = 0; let peak = 1.0; let maxdd = 0.0;
+    let sum_ret = 0.0; let sum_bench = 0.0; let ic_days = 0; let ic_sum = 0.0;
+    for (let di = cut_day; di < day1; di = di + 1) {
+      // 当日可交易（有次日收益）的股票及分数。
+      let pool = [];
+      for (let i = 0; i < n_stock; i = i + 1) {
+        let code = get(codes, i);
+        let o = get(per, code);
+        let close = get(o, "close", []);
+        if (di + 1 >= len(close)) { continue; }
+        // 该股当日 score（从测试集 pred 取——需要索引映射）。
+        // 为简化：用该股 di 的特征重算 score 不可行，这里存 pred 到 map。
+        push(pool, { code: code, s: get(pred_map, code + ":" + str(di), 0.0) });
+      }
+      if (len(pool) < 2) { continue; }
+      // top_n 选择（标记已选）。
+      let sel = [];
+      for (let k = 0; k < top_n and len(pool) > 0; k = k + 1) {
+        let bi = 0;
+        for (let i = 1; i < len(pool); i = i + 1) {
+          if (f(get(get(pool, i), "s", 0)) > f(get(get(pool, bi), "s", 0))) { bi = i; }
+        }
+        let t = get(pool, bi);
+        push(sel, t.code);
+        put(pool[bi], "s", -1e18);
+      }
+      // 组合日收益 = 等权次日收益；基准 = 全池等权。
+      let pr = 0.0; let br = 0.0;
+      for (let i = 0; i < len(pool); i = i + 1) {
+        let code = get(get(pool, i), "code");
+        let o = get(per, code); let close = get(o, "close", []);
+        let r = f(close[di + 1]) / f(close[di]) - 1.0;
+        br = br + r;
+      }
+      br = br / len(pool);
+      for (let i = 0; i < len(sel); i = i + 1) {
+        let o = get(per, get(sel, i)); let close = get(o, "close", []);
+        let r = f(close[di + 1]) / f(close[di]) - 1.0;
+        pr = pr + r;
+      }
+      pr = pr / len(sel);
+      nav = nav * (1.0 + pr); bench = bench * (1.0 + br);
+      sum_ret = sum_ret + pr; sum_bench = sum_bench + br;
+      if (pr > br) { wins = wins + 1; }
+      days_cnt = days_cnt + 1;
+      if (nav > peak) { peak = nav; }
+      let dd = nav / peak - 1.0;
+      if (dd < maxdd) { maxdd = dd; }
+      // 当日 IC（score 与 次日~5日？此处用 score 与 y 近似——简化：跳过逐日 IC）
+      push(eq, { t: di, nav: r4(nav), bench: r4(bench) });
+    }
+
+    print(json({
+      ok: true, latest: str(get(idx, "latest", "")),
+      n_train: len(Xtr), n_test: len(Xte), top_n: top_n, universe: n_stock,
+      ic: r4(ic),
+      metrics: {
+        days: days_cnt, win_rate: days_cnt > 0 ? r2(100.0 * wins / days_cnt) : 0.0,
+        total_ret: r2((nav - 1.0) * 100.0), bench_ret: r2((bench - 1.0) * 100.0),
+        max_drawdown: r2(-maxdd * 100.0),
+        daily_avg: days_cnt > 0 ? r4(sum_ret / days_cnt * 100.0) : 0.0,
+        daily_bench: days_cnt > 0 ? r4(sum_bench / days_cnt * 100.0) : 0.0,
+      },
+      equity: eq,
+      note: "GBDT 信号（技术面 7 维特征）· 时间分割样本外 · 等权 top5 · 每日再平衡；小样本演示",
+    }));
+  }
+}

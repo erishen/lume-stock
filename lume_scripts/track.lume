@@ -1,0 +1,102 @@
+// track.lume —— 信号历史追踪：扫描样本内每只股票的每个交易日，凡某信号触发
+// 且其后 5 个交易日有收盘价，记前瞻收益 close[i+5]/close[i]-1，聚合成胜率/均值。
+// 口径与 lume-scanner 的 track record 一致（小样本演示，不构成交易依据）。
+// 输入：环境变量 DATA_DIR
+// 输出：一行 JSON { ok, latest, signals:[{name,n,win_rate,avg_fwd5,best,worst}],
+//   note }，按 n 降序。
+// 运行：DATA_DIR=... lume-core lume_scripts/track.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+func r4(v) { return round(v * 10000.0) / 10000.0; }
+func sma(src, n) {
+  let out = []; let acc = 0.0;
+  for (let i = 0; i < len(src); i = i + 1) {
+    acc = acc + f(src[i]);
+    if (i >= n) { acc = acc - f(src[i - n]); }
+    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
+  }
+  return out;
+}
+
+let agg = {}; // name -> {n,win,sum,best,worst}
+func bump(name, fwd5) {
+  let a = get(agg, name, null);
+  if (a == null) {
+    a = { n: 0, win: 0, sum: 0.0, best: -1e18, worst: 1e18 };
+    put(agg, name, a);
+  }
+  a.n = a.n + 1;
+  a.sum = a.sum + fwd5;
+  if (fwd5 > 0.0) { a.win = a.win + 1; }
+  if (fwd5 > a.best) { a.best = fwd5; }
+  if (fwd5 < a.worst) { a.worst = fwd5; }
+}
+
+for (let s in stocks) {
+  let code = str(get(s, "code", ""));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let close = get(o, "close", []);
+  let high = get(o, "high", []);
+  let low = get(o, "low", []);
+  let vol = get(o, "volume", []);
+  let n = len(close);
+  if (n < 30) { continue; }
+
+  let rsi_ = rsi(close, 14);
+  let macd_ = macd(close, 12, 26, 9);
+  let hist = get(macd_, "hist", []);
+  let kdj_ = kdj(high, low, close, 9);
+  let k = get(kdj_, "k", []); let dd = get(kdj_, "d", []);
+  let wr = williams_r(high, low, close, 14);
+  let obv_ = obv(close, vol);
+  let obv_ma = sma(obv_, 10);
+  let bol = bollinger(close, 20, 2.0);
+  let up = get(bol, "upper", []); let lo = get(bol, "lower", []);
+
+  // 逐日扫信号；只需 i+5 < n 的前瞻收益。
+  for (let i = 20; i < n - 5; i = i + 1) {
+    let c = f(close[i]);
+    let fwd5 = f(close[i + 5]) / c - 1.0;
+    let rv = rsi_[i]; let hv = hist[i]; let kv = k[i]; let dv = dd[i];
+    let wv = wr[i]; let ob = obv_[i]; let obm = obv_ma[i];
+    let uv = up[i]; let lv = lo[i];
+    if (rv != null and f(rv) < 30.0) { bump("RSI超卖", fwd5); }
+    if (rv != null and f(rv) > 70.0) { bump("RSI超买", fwd5); }
+    if (hv != null and i >= 1 and f(hv) > 0.0 and f(hist[i - 1]) <= 0.0) { bump("MACD金叉", fwd5); }
+    if (kv != null and dv != null and i >= 1 and f(kv) > f(dv) and f(k[i - 1]) <= f(dd[i - 1])) { bump("KDJ金叉", fwd5); }
+    if (wv != null and f(wv) < -80.0) { bump("威廉超卖", fwd5); }
+    if (ob != null and obm != null and f(ob) > f(obm)) { bump("OBV放量", fwd5); }
+    if (uv != null and c > f(uv)) { bump("破上轨", fwd5); }
+    if (lv != null and c < f(lv)) { bump("破下轨", fwd5); }
+  }
+}
+
+let out = [];
+for (let name in keys(agg)) {
+  let a = get(agg, name);
+  push(out, {
+    name: name, n: a.n,
+    win_rate: a.n > 0 ? r2(100.0 * a.win / a.n) : 0.0,
+    avg_fwd5: a.n > 0 ? r4(100.0 * a.sum / a.n) : 0.0,
+    best: r2(100.0 * a.best), worst: r2(100.0 * a.worst),
+  });
+}
+
+let sample_days = 0;
+let ocodes = keys(ohlcv);
+if (len(ocodes) > 0) {
+  let o0 = get(ohlcv, get(ocodes, 0));
+  sample_days = len(get(o0, "close", []));
+}
+
+print(json({ ok: true, latest: str(get(idx, "latest", "")), count: len(out), signals: out,
+  note: "样本 " + str(len(stocks)) + " 只 × " + str(sample_days) + " 交易日，前瞻 5 日收益；小样本，仅供工程演示" }));

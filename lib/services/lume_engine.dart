@@ -1,0 +1,336 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'data_models.dart';
+
+/// lume-core（C11 单二进制解释器，自研语言）的进程级集成层。
+///
+/// 职责分工：Dart 负责把打包数据/脚本落到应用可读写目录、编码输入、渲染；
+/// lume-core 负责股票指标的全部计算口径（.lume 脚本可热改，无需重编译 App）。
+///
+/// 数据流（以 universe 为例）：
+///   `assets/data/{index,ohlcv}.json`（打包）→ 复制到应用 support 目录的 `data/`
+///   → 进程: `lume-core lume_scripts/universe.lume`  环境变量 DATA_DIR
+///   → stdout 一行 JSON → 这里解析还原成 `List<StockSignal>`。
+class LumeEngine {
+  LumeEngine._();
+
+  /// lume 脚本清单（随包 assets，运行时复制到应用目录供二进制读取）。
+  static const _scripts = [
+    'universe.lume',
+    'stock.lume',
+    'sector.lume',
+    'compare.lume',
+    'track.lume',
+    'backtest.lume',
+    'strategy.lume',
+    'walkforward.lume',
+    'lowturn_pit.lume',
+  ];
+
+  /// Android 上定位 `liblume.so` 的通道（MainActivity 提供 nativeLibraryDir）。
+  static const _channel = MethodChannel('flutter_app/lume');
+
+  /// 按平台定位 lume-core 二进制：
+  /// - Android：以 `liblume.so` 形态打包在 `jniLibs/<abi>`，从 nativeLibraryDir
+  ///   执行（targetSdk 29+ 唯一允许 exec 的位置），路径经 MainActivity 通道获取。
+  /// - 桌面（macOS/Linux）：环境变量 `LUME_CORE_BIN` →
+  ///   `~/.local/bin/lume-core`（install.sh 默认位）→ `/usr/local/bin`。
+  static Future<String?> findBinary() async {
+    if (Platform.isAndroid) {
+      try {
+        final dir = await _channel.invokeMethod<String>('nativeLibDir');
+        if (dir == null) return null;
+        final path = '$dir/liblume.so';
+        return File(path).existsSync() ? path : null;
+      } on MissingPluginException {
+        return null;
+      } on PlatformException {
+        return null;
+      }
+    }
+    final home = Platform.environment['HOME'];
+    final candidates = <String>[
+      if (Platform.environment['LUME_CORE_BIN'] != null)
+        Platform.environment['LUME_CORE_BIN']!,
+      if (home != null) '$home/.local/bin/lume-core',
+      '/usr/local/bin/lume-core',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) return path;
+    }
+    return null;
+  }
+
+  /// 把 lume_scripts assets 复制到应用可读写路径（二进制无法读包内 asset 路径）。
+  /// 复制每次执行都刷新，保证脚本与包内版本一致。
+  /// 无插件环境（flutter test）回退到项目根的 lume_scripts/。
+  ///
+  /// 单飞（single-flight）：多个页签在启动时并发调用，共享同一次复制，
+  /// 避免并发写同名临时文件导致的 rename 竞争。
+  static Future<String?>? _scriptsFuture;
+  static Future<String?> ensureScripts() {
+    final f = _scriptsFuture ??= _ensureScripts();
+    f.then((v) {
+      if (v == null) _scriptsFuture = null; // 失败允许重试
+    });
+    return f;
+  }
+
+  static Future<String?> _ensureScripts() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory('${support.path}/lume_scripts');
+      await dir.create(recursive: true);
+      for (final name in _scripts) {
+        final raw = await rootBundle.loadString('lume_scripts/$name');
+        await File('${dir.path}/$name').writeAsString(raw, flush: true);
+      }
+      return dir.path;
+    } catch (_) {
+      final local = Directory('lume_scripts');
+      return local.existsSync() ? local.path : null;
+    }
+  }
+
+  /// 把 `assets/data/{index,ohlcv}.json` 复制到应用可读写目录。
+  /// 目标已存在且内容 hash 一致则跳过（避免重复拷贝）。
+  /// 写入用「临时文件 + rename」原子替换：中断不留半截文件。
+  /// 无插件环境（flutter test）回退到项目根 assets/data/。
+  ///
+  /// 单飞（single-flight）：并发调用共享同一次复制，避免 rename 竞争。
+  static Future<String?>? _dataDirFuture;
+  static Future<String?> ensureDataDir() {
+    final f = _dataDirFuture ??= _ensureDataDir();
+    f.then((v) {
+      if (v == null) _dataDirFuture = null; // 失败允许重试
+    });
+    return f;
+  }
+
+  static Future<String?> _ensureDataDir() async {
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dataDir = Directory('${support.path}/data');
+      await dataDir.create(recursive: true);
+      for (final f in const ['index.json', 'ohlcv.json', 'pit.json']) {
+        final asset = await rootBundle.load('assets/data/$f');
+        final bytes = asset.buffer.asUint8List(
+          asset.offsetInBytes,
+          asset.lengthInBytes,
+        );
+        final target = File('${dataDir.path}/$f');
+        if (target.existsSync() &&
+            _hashBytes(target.readAsBytesSync()) == _hashBytes(bytes)) {
+          continue;
+        }
+        final tmp = File('${dataDir.path}/$f.tmp');
+        await tmp.writeAsBytes(bytes, flush: false);
+        await tmp.rename(target.path);
+      }
+      return dataDir.path;
+    } catch (_) {
+      final local = Directory('assets/data');
+      return local.existsSync() ? local.path : null;
+    }
+  }
+
+  /// FNV-1a 32-bit（内容校验，无需 crypto 依赖）。
+  static int _hashBytes(Uint8List b) {
+    var h = 0x811C9DC5;
+    for (final byte in b) {
+      h ^= byte;
+      h = (h * 0x01000193) & 0xFFFFFFFF;
+    }
+    return h;
+  }
+
+  /// 运行 lume 脚本并解析最后一行 JSON。
+  /// 找不到二进制/脚本时返回 null，由调用方决定降级策略。
+  static Future<Map<String, dynamic>?> _run(
+    String script, {
+    Map<String, String>? extraEnv,
+  }) async {
+    final bin = await findBinary();
+    if (bin == null) return null;
+    final scripts = await ensureScripts();
+    if (scripts == null) return null;
+
+    final result =
+        await Process.run(
+          bin,
+          ['$scripts/$script'],
+          environment: extraEnv,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        ).timeout(
+          const Duration(seconds: 60),
+          onTimeout: () =>
+              throw LumeException('lume-core 脚本 $script 执行超时（60s）', ''),
+        );
+    if (result.exitCode != 0) {
+      throw LumeException(
+        'lume-core 脚本 $script 退出码 ${result.exitCode}',
+        result.stderr.trim(),
+      );
+    }
+    return _decodeLastJsonLine(result.stdout, result.stderr);
+  }
+
+  /// 全市场信号扫描（universe.lume）：指标全部由 lume-core 现算。
+  static Future<List<StockSignal>?> loadUniverse() async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run('universe.lume', extraEnv: {'DATA_DIR': dataDir});
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return UniverseData.fromMap(m).stocks;
+  }
+
+  /// 单只股票详情（stock.lume）：K 线 + 全套指标序列 + 绩效。
+  static Future<StockDetail?> loadStock(String code) async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run(
+      'stock.lume',
+      extraEnv: {'DATA_DIR': dataDir, 'CODE': code},
+    );
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return StockDetail.fromMap(m);
+  }
+
+  /// 板块轮动（sector.lume）：按名称粗板块聚合。
+  static Future<SectorData?> loadSector() async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run('sector.lume', extraEnv: {'DATA_DIR': dataDir});
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return SectorData.fromMap(m);
+  }
+
+  /// 多股归一化对比（compare.lume）：最多 4 只。
+  static Future<CompareData?> loadCompare(List<String> codes) async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run(
+      'compare.lume',
+      extraEnv: {'DATA_DIR': dataDir, 'CODES': codes.join(',')},
+    );
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return CompareData.fromMap(m);
+  }
+
+  /// 信号历史追踪（track.lume）：各信号胜率/前瞻 5 日收益。
+  static Future<TrackData?> loadTrack() async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run('track.lume', extraEnv: {'DATA_DIR': dataDir});
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return TrackData.fromMap(m);
+  }
+
+  /// 单信号事件研究回测（backtest.lume）：CAR 路径 + 持有期统计。
+  static Future<BacktestData?> loadBacktest(String signal, int hold) async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run(
+      'backtest.lume',
+      extraEnv: {'DATA_DIR': dataDir, 'SIGNAL': signal, 'HOLD': '$hold'},
+    );
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return BacktestData.fromMap(m);
+  }
+
+  /// 机器学习信号回测（strategy.lume）：GBDT 信号 + 时间分割样本外。
+  static Future<StrategyData?> loadStrategy() async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final m = await _run('strategy.lume', extraEnv: {'DATA_DIR': dataDir});
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return StrategyData.fromMap(m);
+  }
+
+  /// 机器学习信号 walk_forward（walkforward.lume）：滚动窗口 + 定期重训。
+  /// [params] 可选覆盖：top_n / window / rebal / retrain（重跑 lume 看敏感性）。
+  /// [crossZs] 横截面中性化（z-score 特征 + 相对收益标签），300 只时 IC 显著。
+  static Future<StrategyData?> loadWalkforward({
+    int? topN,
+    int? window,
+    int? rebal,
+    int? retrainEvery,
+    bool crossZs = true,
+  }) async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final env = <String, String>{'DATA_DIR': dataDir};
+    if (topN != null) env['TOP_N'] = '$topN';
+    if (window != null) env['WALK_WINDOW'] = '$window';
+    if (rebal != null) env['WALK_REBAL'] = '$rebal';
+    if (retrainEvery != null) env['WALK_RETRAIN'] = '$retrainEvery';
+    env['CROSS_ZS'] = crossZs ? '1' : '0';
+    final m = await _run('walkforward.lume', extraEnv: env);
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return StrategyData.fromMap(m);
+  }
+
+  /// PIT 低换手回测（lowturn_pit.lume）：每期当时成交额 top300 里选 20 日均
+  /// 换手最低 topN。PIT universe 消除「当前 top300 固定池」幸存者偏差。
+  /// 结果诚实显示低换手 vs PIT 基准（近 3 年低换手已衰减，通常跑输）。
+  static Future<PitLowturnData?> loadPitLowturn({
+    int topN = 5,
+    int rebal = 10,
+    int costBps = 10,
+  }) async {
+    final dataDir = await ensureDataDir();
+    if (dataDir == null) return null;
+    final env = <String, String>{
+      'DATA_DIR': dataDir,
+      'TOP_N': '$topN',
+      'REBAL': '$rebal',
+      'COST_BPS': '$costBps',
+    };
+    final m = await _run('lowturn_pit.lume', extraEnv: env);
+    if (m == null) return null;
+    if (m['ok'] != true) throw LumeException(_err(m));
+    return PitLowturnData.fromMap(m);
+  }
+
+  static String _err(Map<String, dynamic> m) =>
+      m['error']?.toString() ?? '未知 lume 错误';
+
+  /// stdout 里混着 lume 的完成提示行（"lume: note: ..."），只取最后一行 JSON。
+  static Map<String, dynamic> _decodeLastJsonLine(
+    dynamic stdout,
+    String stderr,
+  ) {
+    final out = stdout as String;
+    final jsonLine = out
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.startsWith('{'))
+        .toList();
+    if (jsonLine.isEmpty) {
+      throw LumeException('lume 输出无 JSON 行', stderr.trim());
+    }
+    return jsonDecode(jsonLine.last) as Map<String, dynamic>;
+  }
+}
+
+class LumeException implements Exception {
+  LumeException(this.message, [this.stderr = '']);
+  final String message;
+  final String stderr;
+  @override
+  String toString() =>
+      'LumeException: $message${stderr.isEmpty ? '' : '\n$stderr'}';
+}

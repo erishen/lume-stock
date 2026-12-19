@@ -1,0 +1,70 @@
+// sector.lume —— 板块轮动：按名称粗板块聚合，算平均涨跌/收益/信号强度。
+// 输入：环境变量 DATA_DIR（index.json + ohlcv.json）
+// 输出：一行 JSON { ok, latest, sectors:[{sector, n, avg_change_pct, avg_ret_5d,
+//   avg_ret_20d, signal_count, top:[{code,name,close,change_pct}]}] }，按 avg_ret_20d 降序。
+// 运行：DATA_DIR=... lume-core lume_scripts/sector.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+func last(arr) { return arr[len(arr) - 1]; }
+
+// 逐股计算当日/近 5/20 日收益（K 线现算），按板块聚合。
+let by_sector = {};
+for (let s in stocks) {
+  let code = str(get(s, "code", ""));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let close = get(o, "close", []);
+  let n = len(close);
+  if (n < 21) { continue; }
+  let c = f(close[n - 1]);
+  let chg = (c / f(close[n - 2]) - 1.0) * 100.0;
+  let ret5 = (c / f(close[n - 6]) - 1.0) * 100.0;
+  let ret20 = (c / f(close[n - 21]) - 1.0) * 100.0;
+  let sec = str(get(s, "sector", "其他"));
+  let agg = get(by_sector, sec, null);
+  if (agg == null) {
+    agg = { n: 0, chg: 0.0, r5: 0.0, r20: 0.0, sig: 0, top: [] };
+    put(by_sector, sec, agg);
+  }
+  agg.n = agg.n + 1;
+  agg.chg = agg.chg + chg;
+  agg.r5 = agg.r5 + ret5;
+  agg.r20 = agg.r20 + ret20;
+  push(agg.top, { code: code, name: str(get(s, "name", "")), close: r2(c), change_pct: r2(chg) });
+}
+
+let out = [];
+for (let sec in keys(by_sector)) {
+  let agg = get(by_sector, sec);
+  // top 按当日涨幅降序取前 3（lume 无元素赋值/删除，用「标记已选」法）。
+  let top = agg.top;
+  let sel = [];
+  let sel_count = len(top) < 3 ? len(top) : 3;
+  for (let k = 0; k < sel_count; k = k + 1) {
+    let bi = 0;
+    for (let i = 1; i < len(top); i = i + 1) {
+      if (f(get(top[i], "change_pct", 0)) > f(get(top[bi], "change_pct", 0))) { bi = i; }
+    }
+    let t = get(top, bi);
+    push(sel, { code: str(get(t, "code", "")), name: str(get(t, "name", "")),
+                close: f(get(t, "close", 0)), change_pct: f(get(t, "change_pct", 0)) });
+    put(top[bi], "change_pct", -1e9); // 标记已选
+  }
+  push(out, {
+    sector: sec, n: agg.n,
+    avg_change_pct: r2(agg.chg / agg.n),
+    avg_ret_5d: r2(agg.r5 / agg.n),
+    avg_ret_20d: r2(agg.r20 / agg.n),
+    top: sel,
+  });
+}
+
+print(json({ ok: true, latest: str(get(idx, "latest", "")), count: len(out), sectors: out }));

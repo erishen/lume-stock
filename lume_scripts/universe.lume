@@ -1,0 +1,154 @@
+// universe.lume —— A 股样本全市场信号扫描（lume-core 内嵌计算引擎）。
+// 输入：环境变量 DATA_DIR（内含 index.json + ohlcv.json）
+// 输出：一行 JSON { ok, latest, count, stocks:[{...}] }，按信号数降序。
+//
+// 指标全部由 lume-core 量化内建现算（builtins_math_quant.inc）：
+//   rsi / macd / bollinger / kdj / williams_r / atr / obv —— 不依赖 ETL 的 51 列。
+// 口径与 lume-scanner 一致：rsi 超卖<30 超买>70；macd 金叉=hist 上穿 0；
+//   kdj 金叉=K 上穿 D；威廉超卖<-80；OBV 放量=OBV>MA10；boll 破上/下轨。
+//
+// 运行：DATA_DIR=... lume-core lume_scripts/universe.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func last(arr) { return arr[len(arr) - 1]; }
+func at(arr, i) { return arr[i]; }
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+
+// 简单移动平均（长度不足返回 null 前缀，与 ETL ma 口径一致）。
+func sma(src, n) {
+  let out = [];
+  let acc = 0.0;
+  for (let i = 0; i < len(src); i = i + 1) {
+    acc = acc + f(src[i]);
+    if (i >= n) { acc = acc - f(src[i - n]); }
+    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
+  }
+  return out;
+}
+
+// 信号判定：返回 { signals:[名称], score }。
+func verdict(code, o) {
+  let close = get(o, "close", []);
+  let high = get(o, "high", []);
+  let low = get(o, "low", []);
+  let vol = get(o, "volume", []);
+  let n = len(close);
+  let sigs = [];
+  if (n < 30) { return { signals: sigs, score: 0 }; }
+
+  let c = f(close[n - 1]);
+  let cprev = f(close[n - 2]);
+  let chg = (c / cprev - 1.0) * 100.0;
+
+  // RSI（14）
+  let rsi_ = last(rsi(close, 14));
+  let rsi_state = "中性";
+  if (rsi_ != null) {
+    if (f(rsi_) < 30.0) { rsi_state = "超卖"; push(sigs, "RSI超卖"); }
+    else if (f(rsi_) > 70.0) { rsi_state = "超买"; push(sigs, "RSI超买"); }
+  }
+
+  // MACD（12/26/9）
+  let macd_ = macd(close, 12, 26, 9);
+  let hist = get(macd_, "hist", []);
+  let macd_state = "中性";
+  if (len(hist) >= 2) {
+    let h1 = f(hist[len(hist) - 1]);
+    let h0 = f(hist[len(hist) - 2]);
+    if (h1 > 0.0 and h0 <= 0.0) { macd_state = "金叉"; push(sigs, "MACD金叉"); }
+    else if (h1 < 0.0 and h0 >= 0.0) { macd_state = "死叉"; push(sigs, "MACD死叉"); }
+    else if (h1 > 0.0) { macd_state = "多头"; }
+    else { macd_state = "空头"; }
+  }
+
+  // KDJ（9）
+  let kdj_ = kdj(high, low, close, 9);
+  let k = get(kdj_, "k", []);
+  let dd = get(kdj_, "d", []);
+  let jj = get(kdj_, "j", []);
+  let kdj_state = "中性";
+  if (len(k) >= 2) {
+    let k1 = f(k[len(k) - 1]); let d1 = f(dd[len(dd) - 1]);
+    let k0 = f(k[len(k) - 2]); let d0 = f(dd[len(dd) - 2]);
+    if (k1 > d1 and k0 <= d0) { kdj_state = "金叉"; push(sigs, "KDJ金叉"); }
+    else if (k1 < d1 and k0 >= d0) { kdj_state = "死叉"; push(sigs, "KDJ死叉"); }
+    else if (k1 > 80.0) { kdj_state = "超买"; }
+    else if (k1 < 20.0) { kdj_state = "超卖"; }
+  }
+
+  // Williams %R（14）
+  let wr = williams_r(high, low, close, 14);
+  let wr_last = last(wr);
+  let will_state = "中性";
+  if (wr_last != null) {
+    if (f(wr_last) < -80.0) { will_state = "超卖"; push(sigs, "威廉超卖"); }
+    else if (f(wr_last) > -20.0) { will_state = "超买"; push(sigs, "威廉超买"); }
+  }
+
+  // OBV 放量（OBV > MA10）
+  let obv_ = obv(close, vol);
+  let obv_ma = sma(obv_, 10);
+  let obv_state = "中性";
+  if (len(obv_ma) >= 2) {
+    let ob = f(obv_[len(obv_) - 1]);
+    let obm = f(obv_ma[len(obv_ma) - 1]);
+    if (ob > obm) { obv_state = "放量"; push(sigs, "OBV放量"); }
+  }
+
+  // Bollinger（20, 2σ）：破上/下轨
+  let bol = bollinger(close, 20, 2.0);
+  let up = get(bol, "upper", []);
+  let lo = get(bol, "lower", []);
+  let boll_state = "中性";
+  if (len(up) >= 1) {
+    if (c > f(up[len(up) - 1])) { boll_state = "破上轨"; push(sigs, "破上轨"); }
+    else if (c < f(lo[len(lo) - 1])) { boll_state = "破下轨"; push(sigs, "破下轨"); }
+  }
+
+  return {
+    signals: sigs, score: len(sigs),
+    close: c, change_pct: r2(chg),
+    rsi: rsi_ != null ? r2(f(rsi_)) : null, rsi_state: rsi_state,
+    macd_state: macd_state, kdj_state: kdj_state,
+    williams_r: wr_last != null ? r2(f(wr_last)) : null, will_state: will_state,
+    obv_state: obv_state, boll_state: boll_state,
+  };
+}
+
+let out = [];
+for (let s in stocks) {
+  let code = str(get(s, "code", ""));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let v = verdict(code, o);
+  let row = {};
+  put(row, "code", code);
+  put(row, "name", str(get(s, "name", "")));
+  put(row, "sector", str(get(s, "sector", "")));
+  put(row, "amount", get(s, "amount", 0));
+  put(row, "close", v.close);
+  put(row, "change_pct", v.change_pct);
+  put(row, "rsi", v.rsi); put(row, "rsi_state", v.rsi_state);
+  put(row, "macd_state", v.macd_state);
+  put(row, "kdj_state", v.kdj_state);
+  put(row, "williams_r", v.williams_r); put(row, "will_state", v.will_state);
+  put(row, "obv_state", v.obv_state);
+  put(row, "boll_state", v.boll_state);
+  put(row, "signals", v.signals);
+  put(row, "signal_count", v.score);
+  // 分数：信号数为主，其次当日 |涨跌|（信号同分时更有动量的靠前）。
+  let score = v.score * 10000.0 + abs(v.change_pct);
+  put(row, "score", score);
+  push(out, row);
+}
+
+// 排序交给 Dart（presentation）：lume 只负责计算，避免受限于无元素赋值的
+// 列表限制。36 条排序属于表现层，不算计算口径。
+print(json({ ok: true, latest: str(get(idx, "latest", "")), count: len(out), stocks: out }));

@@ -1,0 +1,31 @@
+name: lume_stock
+description: >-
+  A股行情 App —— lume-core（C11 语言解释器）内嵌计算引擎现算指标，Dart 只负责渲染。
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # 本 SDK 中 flutter/material.dart 已被弃用，Material 组件改由 material_ui 提供。
+  material_ui: ^1.1.0
+  # 应用私有目录（存放 lume-core 脚本与数据文件的可读写副本）。
+  path_provider: ^2.1.5
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  # lume-core 处理脚本随包分发，运行时复制到应用目录供二进制读取。
+  assets:
+    - lume_scripts/
+    - assets/data/

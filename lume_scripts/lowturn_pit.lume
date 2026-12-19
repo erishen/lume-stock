@@ -1,0 +1,162 @@
+// PIT 低换手策略（可编程、可审计）：每调仓日从「当时成交额 top300」里选
+// 20 日均换手率最低的 topN，等权持有 rebal 日。
+// 输入：DATA_DIR/pit.json（{code: {dates,close,amount,turnover}}，当前 top600 的
+//   近 750 日，close 复权 + amount/turnover 未复权）——近似 PIT（宽池）。
+// 可选：TOP_N（默认 5）、REBAL（默认 10）、COST_BPS（默认 10）
+// 无 GBDT 训练（纯排序），性能可控；PIT universe（每期当时 top300）避免
+// 「当前 top300 固定池」的幸存者偏差。
+// 实现：lume sort() 单参数、同类标量、原位排序、无比较器，故选 top 集合用
+// sort 浮点数组 O(N log N) + str(值)→下标 map 回映射（金额极少精确并列）。
+func f(v) { return float(v); }
+func r4(v) { return round(v * 10000.0) / 10000.0; }
+
+let d = env("DATA_DIR");
+let pit = json(read_file(str(d) + "/pit.json"));
+let top_n = 5; let rebal = 10; let cost_bps = 10;
+let tn = env("TOP_N"); if (tn != null) { top_n = int(tn); }
+let rb = env("REBAL"); if (rb != null) { rebal = int(rb); }
+let cb = env("COST_BPS"); if (cb != null) { cost_bps = int(cb); }
+
+let all = keys(pit);
+let n = 0; let dates = [];
+for (let ci = 0; ci < len(all); ci = ci + 1) {
+  let o = get(pit, get(all, ci), {});
+  let cl = get(o, "close", []);
+  if (len(cl) > n) { n = len(cl); dates = get(o, "dates", []); }
+}
+if (n < 40) { print(json({ ok: false, err: "too few sessions" })); }
+
+// 预计算：codes / close / amount / turn20（并行数组，下标 = 股票序号）。
+let codes = []; let closeM = []; let amountM = []; let turn20M = [];
+for (let ci = 0; ci < len(all); ci = ci + 1) {
+  let code = get(all, ci);
+  let o = get(pit, code, {});
+  let close = get(o, "close", []); let amount = get(o, "amount", []);
+  let turn = get(o, "turnover", []);
+  if (len(close) < n or len(turn) < n) { continue; }
+  let tp = []; let tacc = 0.0; push(tp, 0.0);
+  for (let i = 0; i < n; i = i + 1) {
+    let tv = get(turn, i, null); tacc = tacc + (tv != null ? f(tv) : 0.0);
+    push(tp, tacc);
+  }
+  let turn20 = [];
+  for (let i = 0; i < n; i = i + 1) {
+    if (i < 20) { push(turn20, null); continue; }
+    push(turn20, (get(tp, i + 1) - get(tp, i - 19)) / 20.0);
+  }
+  push(codes, code); push(closeM, close); push(amountM, amount); push(turn20M, turn20);
+}
+let n_stock = len(codes);
+
+// 回测：每 rebal 日，选当时 amount top300（PIT），再选 turn20 最低 top_n。
+let nav0 = 1.0; let nav1 = 1.0; let nav2 = 1.0;
+let peak = 1.0; let maxdd = 0.0; let bench = 1.0;
+let wins = 0; let n_periods = 0;
+let eq = []; let last_sel = [];
+for (let di = 20; di + rebal < n; di = di + rebal) {
+  // 当时成交额 top300（PIT universe）：sort 升序浮点 + str→idx 回映射。
+  let amt_vals = []; let amt_to_idx = {};
+  for (let i = 0; i < n_stock; i = i + 1) {
+    let av = get(get(amountM, i), di, null);
+    if (av != null and f(av) > 0.0) {
+      let avf = f(av);
+      push(amt_vals, avf);
+      put(amt_to_idx, str(avf), i);
+    }
+  }
+  sort(amt_vals);
+  let top300 = [];
+  let start = len(amt_vals) - 300; if (start < 0) { start = 0; }
+  for (let j = start; j < len(amt_vals); j = j + 1) {
+    let idx = get(amt_to_idx, str(get(amt_vals, j)), -1);
+    if (idx >= 0) { push(top300, idx); }
+  }
+  if (len(top300) < 30) { continue; }
+  // 池内 turn20 最低 top_n。
+  let t2_vals = []; let t2_to_idx = {};
+  for (let j = 0; j < len(top300); j = j + 1) {
+    let i = get(top300, j);
+    let t2 = get(get(turn20M, i), di, null);
+    if (t2 != null) {
+      let t2f = f(t2);
+      push(t2_vals, t2f);
+      put(t2_to_idx, str(t2f), i);
+    }
+  }
+  sort(t2_vals);
+  let sel = [];
+  let sN = len(t2_vals); if (sN > top_n) { sN = top_n; }
+  for (let j = 0; j < sN; j = j + 1) {
+    let idx = get(t2_to_idx, str(get(t2_vals, j)), -1);
+    if (idx >= 0) { push(sel, idx); }
+  }
+  if (len(sel) < 1) { continue; }
+  // 等权未来 rebal 日收益：组合（sel）与池内基准（top300 等权）。
+  let pr = 0.0; let br = 0.0; let bcnt = 0;
+  for (let j = 0; j < len(top300); j = j + 1) {
+    let i = get(top300, j);
+    let c0 = get(get(closeM, i), di, null);
+    let cH = get(get(closeM, i), di + rebal, null);
+    if (c0 != null and cH != null and f(c0) > 0.0 and f(cH) > 0.0) {
+      br = br + (f(cH) / f(c0) - 1.0); bcnt = bcnt + 1;
+    }
+  }
+  if (bcnt > 0) { br = br / bcnt; }
+  for (let j = 0; j < len(sel); j = j + 1) {
+    let i = get(sel, j);
+    let c0 = get(get(closeM, i), di, null);
+    let cH = get(get(closeM, i), di + rebal, null);
+    if (c0 != null and cH != null and f(c0) > 0.0 and f(cH) > 0.0) {
+      pr = pr + (f(cH) / f(c0) - 1.0);
+    }
+  }
+  pr = pr / top_n;
+  // 换手成本：相对上一期组合的持股变化比例。
+  let turn = 1.0;
+  if (len(last_sel) > 0) {
+    let changed = 0;
+    for (let j = 0; j < len(sel); j = j + 1) {
+      let code = get(codes, get(sel, j));
+      let keep = false;
+      for (let m = 0; m < len(last_sel); m = m + 1) {
+        if (get(last_sel, m) == code) { keep = true; }
+      }
+      if (!keep) { changed = changed + 1; }
+    }
+    turn = changed / top_n;
+  }
+  last_sel = [];
+  for (let j = 0; j < len(sel); j = j + 1) {
+    push(last_sel, get(codes, get(sel, j)));
+  }
+  let net0 = pr;
+  let net1 = pr - 2.0 * cost_bps / 10000.0 * turn;
+  let net2 = pr - 2.0 * 50.0 / 10000.0 * turn;
+  nav0 = nav0 * (1.0 + net0);
+  nav1 = nav1 * (1.0 + net1);
+  nav2 = nav2 * (1.0 + net2);
+  bench = bench * (1.0 + br);
+  if (pr > br) { wins = wins + 1; }
+  n_periods = n_periods + 1;
+  if (nav0 > peak) { peak = nav0; }
+  let dd = nav0 / peak - 1.0;
+  if (dd < maxdd) { maxdd = dd; }
+  push(eq, { t: di, nav: r4(nav0), bench: r4(bench) });
+}
+
+// 收益/回撤/胜率统一输出「百分数」（×100），与 walkforward.lume 的
+// metrics.total_ret（如 26.76 表示 +26.76%）口径一致，App _pct() 直接渲染。
+print(json({
+  ok: true,
+  mode: "pit_lowturn",
+  universe: n_stock,
+  top_n: top_n, rebal: rebal, cost_bps: cost_bps,
+  n_days: n_periods,
+  total_ret: r4((nav0 - 1.0) * 100.0),
+  total_ret_c1: r4((nav1 - 1.0) * 100.0),
+  total_ret_c2: r4((nav2 - 1.0) * 100.0),
+  bench_ret: r4((bench - 1.0) * 100.0),
+  max_dd: r4(maxdd * 100.0),
+  win_rate: n_periods > 0 ? r4(wins / n_periods * 100.0) : 0.0,
+  eq: eq,
+}));
