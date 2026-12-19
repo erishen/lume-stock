@@ -20,10 +20,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # 与本机开发一致：lume-core（语言本体）v0.15.0。
-  # 注意 lume 与 lume-core 是两个不同的二进制（本机分别是 0.15.3 / 0.15.0），
-  # 脚本检查必须用 lume-core —— 用宿主 lume 会在 backtest.lume 上误报 parse 错误。
-  LUME_CORE_VERSION: v0.15.0
+  # lume-core（语言本体）版本。注意与宿主 lume 是两个不同二进制（本机分别是
+  # lume-core 0.15.0 / lume 0.15.3），脚本检查必须用 lume-core。
+  #
+  # 这里用 v0.16.10 而不是本机的 0.15.0：0.15.0 的 Linux 构建不认 `error()`
+  # 内置函数（macOS 构建认），backtest/compare/stock 三个脚本都用它。
+  LUME_CORE_VERSION: v0.16.10
 
 jobs:
   check:
