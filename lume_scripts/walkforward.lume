@@ -10,6 +10,8 @@
 //   ic, metrics{...}, equity[{t, nav, bench}] }。
 // 运行：DATA_DIR=... lume-core lume_scripts/walkforward.lume
 
+import "common.lume" as cm;
+
 let d = env("DATA_DIR");
 if (d == null or str(d) == "") { d = "./assets/data"; }
 
@@ -29,19 +31,6 @@ let tv = env("TOP_N"); if (tv != null) { top_n = int(tv); }
 // + 标签去当日均值（相对收益）。默认关闭保持旧基准；CROSS_ZS=1 开启对比。
 let cross_zs = false;
 let cz = env("CROSS_ZS"); if (cz != null and int(cz) != 0) { cross_zs = true; }
-
-func f(v) { return float(v); }
-func r2(v) { return round(v * 100.0) / 100.0; }
-func r4(v) { return round(v * 10000.0) / 10000.0; }
-func sma(src, n) {
-  let out = []; let acc = 0.0;
-  for (let i = 0; i < len(src); i = i + 1) {
-    acc = acc + f(src[i]);
-    if (i >= n) { acc = acc - f(src[i - n]); }
-    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
-  }
-  return out;
-}
 
 func sector_idx(name) {
   let s = str(name);
@@ -80,14 +69,14 @@ func bootstrap_ic(ics, n_boot, seed_val) {
   }
   let rng = { x: int(seed_val) };
   let obs = 0.0;
-  for (let i = 0; i < n; i = i + 1) { obs = obs + f(ics[i]); }
+  for (let i = 0; i < n; i = i + 1) { obs = obs + cm.f(ics[i]); }
   obs = obs / n;
   let means = [];
   for (let b = 0; b < n_boot; b = b + 1) {
     let s = 0.0;
     for (let j = 0; j < n; j = j + 1) {
       let idx = mod(int(lcg_next(rng) / 65536), n);
-      s = s + f(ics[idx]);
+      s = s + cm.f(ics[idx]);
     }
     push(means, s / n);
   }
@@ -96,12 +85,12 @@ func bootstrap_ic(ics, n_boot, seed_val) {
   let hi_i = int(n_boot * 0.975);
   if (hi_i >= n_boot) { hi_i = n_boot - 1; }
   let le0 = 0;
-  for (let i = 0; i < n_boot; i = i + 1) { if (f(means[i]) <= 0.0) { le0 = le0 + 1; } }
+  for (let i = 0; i < n_boot; i = i + 1) { if (cm.f(means[i]) <= 0.0) { le0 = le0 + 1; } }
   return {
     ok: true, n_ic: n, n_boot: n_boot, seed: seed_val,
-    ic_mean: r4(obs), ci_low: r4(f(means[lo_i])), ci_high: r4(f(means[hi_i])),
-    p_le_zero: r4(float(le0 + 1) / float(n_boot + 1)),
-    significant: (f(means[lo_i]) > 0.0 or f(means[hi_i]) < 0.0),
+    ic_mean: cm.r4(obs), ci_low: cm.r4(cm.f(means[lo_i])), ci_high: cm.r4(cm.f(means[hi_i])),
+    p_le_zero: cm.r4(float(le0 + 1) / float(n_boot + 1)),
+    significant: (cm.f(means[lo_i]) > 0.0 or cm.f(means[hi_i]) < 0.0),
   };
 }
 
@@ -116,7 +105,7 @@ for (let s in stocks) {
   let turn = get(o, "turnover", []);
   let n = len(close);
   if (n < 30) { continue; }
-  let ma20 = sma(close, 20);
+  let ma20 = cm.sma(close, 20);
   let rsi_ = rsi(close, 14);
   let macd_ = macd(close, 12, 26, 9);
   let hist = get(macd_, "hist", []);
@@ -128,7 +117,7 @@ for (let s in stocks) {
   let acc = 0.0; let accq = 0.0;
   push(pref, 0.0); push(prefq, 0.0);
   for (let i = 0; i < n; i = i + 1) {
-    let r = (i == 0) ? 0.0 : (f(close[i]) / f(close[i - 1]) - 1.0);
+    let r = (i == 0) ? 0.0 : (cm.f(close[i]) / cm.f(close[i - 1]) - 1.0);
     acc = acc + r; accq = accq + r * r;
     push(pref, acc); push(prefq, accq);
   }
@@ -181,16 +170,16 @@ for (let di = day0; di < day1; di = di + 1) {
     if (di + 5 >= n) { continue; }
     let ma20 = get(o, "ma20", []); let rsi_ = get(o, "rsi", []);
     let hist = get(o, "hist", []); let vol20 = get(o, "vol20", []);
-    let turn = get(o, "turn", []); let sec = f(get(o, "sector", 7));
-    let c = f(close[di]);
+    let turn = get(o, "turn", []); let sec = cm.f(get(o, "sector", 7));
+    let c = cm.f(close[di]);
     if (c <= 0.0) { continue; }
-    let mom5 = di >= 5 ? (c / f(close[di - 5]) - 1.0) : 0.0;
-    let ma = ma20[di]; let ma_ratio = ma != null and f(ma) > 0.0 ? (c / f(ma) - 1.0) : 0.0;
-    let rv_ = rsi_[di]; let frsi = rv_ != null ? f(rv_) : 50.0;
-    let hv = hist[di]; let fmacd = hv != null ? f(hv) : 0.0;
-    let vv = vol20[di]; let fvol = vv != null ? f(vv) : 0.0;
-    let tv_ = turn[di]; let fturn = tv_ != null ? f(tv_) : 0.0;
-    let y = f(close[di + 5]) / c - 1.0;
+    let mom5 = di >= 5 ? (c / cm.f(close[di - 5]) - 1.0) : 0.0;
+    let ma = ma20[di]; let ma_ratio = ma != null and cm.f(ma) > 0.0 ? (c / cm.f(ma) - 1.0) : 0.0;
+    let rv_ = rsi_[di]; let frsi = rv_ != null ? cm.f(rv_) : 50.0;
+    let hv = hist[di]; let fmacd = hv != null ? cm.f(hv) : 0.0;
+    let vv = vol20[di]; let fvol = vv != null ? cm.f(vv) : 0.0;
+    let tv_ = turn[di]; let fturn = tv_ != null ? cm.f(tv_) : 0.0;
+    let y = cm.f(close[di + 5]) / c - 1.0;
     push(bucket, { code: code, x: [mom5, ma_ratio, frsi, fmacd, fvol, fturn, sec], y: y });
   }
   // 横截面中性化：特征 z-score（0-5 维，sector 哑变量除外）+ 标签去当日均值。
@@ -200,28 +189,28 @@ for (let di = day0; di < day1; di = di + 1) {
     let feat_m = []; let feat_sd = [];
     for (let ft = 0; ft < 6; ft = ft + 1) {
       let m = 0.0;
-      for (let i = 0; i < nb; i = i + 1) { m = m + f(get(get(get(bucket, i), "x"), ft)); }
+      for (let i = 0; i < nb; i = i + 1) { m = m + cm.f(get(get(get(bucket, i), "x"), ft)); }
       m = m / nb;
       let sd = 0.0;
-      for (let i = 0; i < nb; i = i + 1) { let dl = f(get(get(get(bucket, i), "x"), ft)) - m; sd = sd + dl * dl; }
+      for (let i = 0; i < nb; i = i + 1) { let dl = cm.f(get(get(get(bucket, i), "x"), ft)) - m; sd = sd + dl * dl; }
       sd = sqrt(sd / nb);
       push(feat_m, m); push(feat_sd, sd);
     }
     let ym = 0.0;
-    for (let i = 0; i < nb; i = i + 1) { ym = ym + f(get(get(bucket, i), "y")); }
+    for (let i = 0; i < nb; i = i + 1) { ym = ym + cm.f(get(get(bucket, i), "y")); }
     ym = ym / nb;
     for (let i = 0; i < nb; i = i + 1) {
       let xo = get(get(bucket, i), "x");
       let xn = [];
       for (let ft = 0; ft < 6; ft = ft + 1) {
         let sd = get(feat_sd, ft);
-        let v = f(get(xo, ft));
+        let v = cm.f(get(xo, ft));
         if (sd > 1e-12) { v = (v - get(feat_m, ft)) / sd; } else { v = 0.0; }
         push(xn, v);
       }
       push(xn, get(xo, 6)); // sector 哑变量保留
       put(get(bucket, i), "x", xn);
-      put(get(bucket, i), "y", f(get(get(bucket, i), "y")) - ym);
+      put(get(bucket, i), "y", cm.f(get(get(bucket, i), "y")) - ym);
     }
   }
   put(day_samples, str(di), bucket);  // 每日仅 put 一次
@@ -285,9 +274,9 @@ if (len(day_axis) < win + 20) {
       let o = get(per, code); let close = get(o, "close", []); let open_ = get(o, "open", []);
       if (di_end >= len(close) or di + 1 >= len(open_)) { continue; }
       let up_lim = limit_ratio(code);
-      if (f(open_[di + 1]) / f(close[di]) - 1.0 >= up_lim - 0.001) { continue; }
+      if (cm.f(open_[di + 1]) / cm.f(close[di]) - 1.0 >= up_lim - 0.001) { continue; }
       push(pool, { code: code, x: get(get(ss, i), "x"), y: get(get(ss, i), "y"),
-        sec: f(get(o, "sector", 7)) });
+        sec: cm.f(get(o, "sector", 7)) });
     }
     if (len(pool) < 2) { continue; }
 
@@ -295,7 +284,7 @@ if (len(day_axis) < win + 20) {
     let Xday = [];
     for (let i = 0; i < len(pool); i = i + 1) { push(Xday, get(pool, i).x); }
     let scores = gbdt_predict(model, Xday);
-    for (let i = 0; i < len(pool); i = i + 1) { put(pool[i], "s", f(scores[i])); }
+    for (let i = 0; i < len(pool); i = i + 1) { put(pool[i], "s", cm.f(scores[i])); }
     // 组合构建（对齐 stock-algo-lume）：等权 top_n，行业权重 ≤40%（同行业 ≤2 只，
     // 因 5 只 × 20% = 100%）、单票 ≤25%（等权 20% 自动满足）。选满或候选耗尽即止。
     let sel = [];
@@ -304,16 +293,16 @@ if (len(day_axis) < win + 20) {
     while (n_sel < top_n) {
       let bi = -1; let bs = -1e18;
       for (let i = 0; i < len(pool); i = i + 1) {
-        let s = f(get(get(pool, i), "s", 0));
+        let s = cm.f(get(get(pool, i), "s", 0));
         if (s <= -1e17) { continue; } // 已选
-        let sec = str(f(get(get(pool, i), "sec", 7)));
+        let sec = str(cm.f(get(get(pool, i), "sec", 7)));
         if (get(sec_cnt, sec, 0) >= 2) { continue; } // 行业已满 40%
         if (s > bs) { bs = s; bi = i; }
       }
       if (bi < 0) { break; } // 无候选可加（行业约束下不足）
       push(sel, get(get(pool, bi), "code"));
       put(pool[bi], "s", -1e18);
-      let sec = str(f(get(get(pool, bi), "sec", 7)));
+      let sec = str(cm.f(get(get(pool, bi), "sec", 7)));
       put(sec_cnt, sec, get(sec_cnt, sec, 0) + 1);
       n_sel = n_sel + 1;
     }
@@ -325,13 +314,13 @@ if (len(day_axis) < win + 20) {
     for (let i = 0; i < len(pool); i = i + 1) {
       let o = get(per, get(get(pool, i), "code")); let close = get(o, "close", []);
       let open_ = get(o, "open", []);
-      br = br + (f(close[di_end]) / f(open_[di + 1]) - 1.0);
+      br = br + (cm.f(close[di_end]) / cm.f(open_[di + 1]) - 1.0);
     }
     br = br / len(pool);
     for (let i = 0; i < len(sel); i = i + 1) {
       let o = get(per, get(sel, i)); let close = get(o, "close", []);
       let open_ = get(o, "open", []);
-      pr = pr + (f(close[di_end]) / f(open_[di + 1]) - 1.0);
+      pr = pr + (cm.f(close[di_end]) / cm.f(open_[di + 1]) - 1.0);
     }
     pr = pr / len(sel);
 
@@ -352,11 +341,11 @@ if (len(day_axis) < win + 20) {
 
     // 决策日 IC（score vs 未来 5 日收益）。
     let ms = 0.0; let my = 0.0;
-    for (let i = 0; i < len(pool); i = i + 1) { ms = ms + f(get(get(pool, i), "s")); my = my + f(get(get(pool, i), "y")); }
+    for (let i = 0; i < len(pool); i = i + 1) { ms = ms + cm.f(get(get(pool, i), "s")); my = my + cm.f(get(get(pool, i), "y")); }
     ms = ms / len(pool); my = my / len(pool);
     let cov = 0.0; let vs = 0.0; let vy = 0.0;
     for (let i = 0; i < len(pool); i = i + 1) {
-      let ds = f(get(get(pool, i), "s")) - ms; let dy = f(get(get(pool, i), "y")) - my;
+      let ds = cm.f(get(get(pool, i), "s")) - ms; let dy = cm.f(get(get(pool, i), "y")) - my;
       cov = cov + ds * dy; vs = vs + ds * ds; vy = vy + dy * dy;
     }
     if (vs > 0.0 and vy > 0.0) {
@@ -366,12 +355,12 @@ if (len(day_axis) < win + 20) {
       // 单特征 IC（线性归因）：特征值与 y 的横截面相关。
       for (let ft = 0; ft < 7; ft = ft + 1) {
         let fm = 0.0;
-        for (let i = 0; i < len(pool); i = i + 1) { fm = fm + f(get(get(get(pool, i), "x"), ft)); }
+        for (let i = 0; i < len(pool); i = i + 1) { fm = fm + cm.f(get(get(get(pool, i), "x"), ft)); }
         fm = fm / len(pool);
         let fc = 0.0; let fvv = 0.0;
         for (let i = 0; i < len(pool); i = i + 1) {
-          let df = f(get(get(get(pool, i), "x"), ft)) - fm;
-          let dy = f(get(get(pool, i), "y")) - my;
+          let df = cm.f(get(get(get(pool, i), "x"), ft)) - fm;
+          let dy = cm.f(get(get(pool, i), "y")) - my;
           fc = fc + df * dy; fvv = fvv + df * df;
         }
         if (fvv > 0.0 and vy > 0.0) {
@@ -381,10 +370,10 @@ if (len(day_axis) < win + 20) {
       }
     }
 
-    push(eq, { t: di, nav: r4(nav_c0), bench: r4(bench) });
+    push(eq, { t: di, nav: cm.r4(nav_c0), bench: cm.r4(bench) });
   }
 
-  let ic = ic_n > 0 ? r4(ic_sum / ic_n) : 0.0;
+  let ic = ic_n > 0 ? cm.r4(ic_sum / ic_n) : 0.0;
   let significance = bootstrap_ic(daily_ic, 500, 20261128);
   // 特征归因数组（单特征 IC）。
   let feature_ic = [];
@@ -392,7 +381,7 @@ if (len(day_axis) < win + 20) {
     let n = get(feat_ic_n, str(ft), 0);
     push(feature_ic, {
       name: get(feat_names, ft),
-      ic: n > 0 ? r4(get(feat_ic_sum, str(ft), 0.0) / n) : 0.0,
+      ic: n > 0 ? cm.r4(get(feat_ic_sum, str(ft), 0.0) / n) : 0.0,
     });
   }
   let cost_note = large ? "大样本自适应抽稀（样本日/" + str(train_density) + "、股票1/" + str(train_stride) + "、GBDT " + str(fit_rounds) + "轮）" : "小样本";
@@ -405,16 +394,16 @@ if (len(day_axis) < win + 20) {
     feature_ic: feature_ic,
     metrics: {
       days: n_periods,
-      win_rate: n_periods > 0 ? r2(100.0 * wins / n_periods) : 0.0,
-      total_ret: r2((nav_c0 - 1.0) * 100.0), bench_ret: r2((bench - 1.0) * 100.0),
-      max_drawdown: r2(-maxdd * 100.0),
-      daily_avg: n_periods > 0 ? r4(sum_ret2 / n_periods * 100.0) : 0.0,
-      daily_bench: n_periods > 0 ? r4(sum_bench2 / n_periods * 100.0) : 0.0,
+      win_rate: n_periods > 0 ? cm.r2(100.0 * wins / n_periods) : 0.0,
+      total_ret: cm.r2((nav_c0 - 1.0) * 100.0), bench_ret: cm.r2((bench - 1.0) * 100.0),
+      max_drawdown: cm.r2(-maxdd * 100.0),
+      daily_avg: n_periods > 0 ? cm.r4(sum_ret2 / n_periods * 100.0) : 0.0,
+      daily_bench: n_periods > 0 ? cm.r4(sum_bench2 / n_periods * 100.0) : 0.0,
     },
     cost_sensitivity: [
-      { cost: 0, total_ret: r2((nav_c0 - 1.0) * 100.0), nav: r4(nav_c0) },
-      { cost: 10, total_ret: r2((nav_c1 - 1.0) * 100.0), nav: r4(nav_c1) },
-      { cost: 50, total_ret: r2((nav_c2 - 1.0) * 100.0), nav: r4(nav_c2) },
+      { cost: 0, total_ret: cm.r2((nav_c0 - 1.0) * 100.0), nav: cm.r4(nav_c0) },
+      { cost: 10, total_ret: cm.r2((nav_c1 - 1.0) * 100.0), nav: cm.r4(nav_c1) },
+      { cost: 50, total_ret: cm.r2((nav_c2 - 1.0) * 100.0), nav: cm.r4(nav_c2) },
     ],
     equity: eq,
     note: "GBDT 信号（技术面 7 维）· walk_forward 滚动" + str(win) + "日窗口 / 每" + str(retrain_every) +

@@ -5,6 +5,8 @@
 //   williams_r[], verdict{...}, perf{...} }。
 // 运行：DATA_DIR=... CODE=300308 lume-core lume_scripts/stock.lume
 
+import "common.lume" as cm;
+
 let d = env("DATA_DIR");
 if (d == null or str(d) == "") { d = "./assets/data"; }
 let code = str(env("CODE"));
@@ -26,19 +28,6 @@ for (let s in stocks) {
 let o = get(ohlcv, code, null);
 if (o == null) { error("找不到代码 " + code); }
 
-func last(arr) { return arr[len(arr) - 1]; }
-func f(v) { return float(v); }
-func r2(v) { return round(v * 100.0) / 100.0; }
-func sma(src, n) {
-  let out = [];
-  let acc = 0.0;
-  for (let i = 0; i < len(src); i = i + 1) {
-    acc = acc + f(src[i]);
-    if (i >= n) { acc = acc - f(src[i - n]); }
-    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
-  }
-  return out;
-}
 // 把裸 NaN（指标 warmup 前导空值，json() 会输出非法字面量）转成 null，
 // 使 stdout 是严格合法 JSON，Dart 侧无需再滤 NaN。
 func clean(arr) {
@@ -46,7 +35,7 @@ func clean(arr) {
   for (let i = 0; i < len(arr); i = i + 1) {
     let v = arr[i];
     if (v == null) { push(out, null); }
-    else if (f(v) != f(v)) { push(out, null); }
+    else if (cm.f(v) != cm.f(v)) { push(out, null); }
     else { push(out, v); }
   }
   return out;
@@ -59,9 +48,9 @@ let low = get(o, "low", []);
 let volume = get(o, "volume", []);
 let n = len(close);
 
-let ma5 = sma(close, 5);
-let ma20 = sma(close, 20);
-let ma60 = sma(close, 60);
+let ma5 = cm.sma(close, 5);
+let ma20 = cm.sma(close, 20);
+let ma60 = cm.sma(close, 60);
 let rsi_ = rsi(close, 14);
 let kdj_ = kdj(high, low, close, 9);
 let macd_ = macd(close, 12, 26, 9);
@@ -71,88 +60,88 @@ let obv_ = obv(close, volume);
 let wr = williams_r(high, low, close, 14);
 
 // 当日信号判定（与 universe.lume 同口径）。
-let c = f(close[n - 1]);
+let c = cm.f(close[n - 1]);
 let sigs = [];
 let rsi_state = "中性"; let macd_state = "中性"; let kdj_state = "中性";
 let will_state = "中性"; let obv_state = "中性"; let boll_state = "中性";
-let rsi_last = last(rsi_);
+let rsi_last = cm.last(rsi_);
 if (rsi_last != null) {
-  if (f(rsi_last) < 30.0) { rsi_state = "超卖"; push(sigs, "RSI超卖"); }
-  else if (f(rsi_last) > 70.0) { rsi_state = "超买"; push(sigs, "RSI超买"); }
+  if (cm.f(rsi_last) < 30.0) { rsi_state = "超卖"; push(sigs, "RSI超卖"); }
+  else if (cm.f(rsi_last) > 70.0) { rsi_state = "超买"; push(sigs, "RSI超买"); }
 }
 let hist = get(macd_, "hist", []);
 if (len(hist) >= 2) {
-  let h1 = f(hist[len(hist) - 1]); let h0 = f(hist[len(hist) - 2]);
+  let h1 = cm.f(hist[len(hist) - 1]); let h0 = cm.f(hist[len(hist) - 2]);
   if (h1 > 0.0 and h0 <= 0.0) { macd_state = "金叉"; push(sigs, "MACD金叉"); }
   else if (h1 < 0.0 and h0 >= 0.0) { macd_state = "死叉"; push(sigs, "MACD死叉"); }
   else if (h1 > 0.0) { macd_state = "多头"; } else { macd_state = "空头"; }
 }
 let k = get(kdj_, "k", []); let dd = get(kdj_, "d", []);
 if (len(k) >= 2) {
-  let k1 = f(k[len(k) - 1]); let d1 = f(dd[len(dd) - 1]);
-  let k0 = f(k[len(k) - 2]); let d0 = f(dd[len(dd) - 2]);
+  let k1 = cm.f(k[len(k) - 1]); let d1 = cm.f(dd[len(dd) - 1]);
+  let k0 = cm.f(k[len(k) - 2]); let d0 = cm.f(dd[len(dd) - 2]);
   if (k1 > d1 and k0 <= d0) { kdj_state = "金叉"; push(sigs, "KDJ金叉"); }
   else if (k1 < d1 and k0 >= d0) { kdj_state = "死叉"; push(sigs, "KDJ死叉"); }
   else if (k1 > 80.0) { kdj_state = "超买"; }
   else if (k1 < 20.0) { kdj_state = "超卖"; }
 }
-let wr_last = last(wr);
+let wr_last = cm.last(wr);
 if (wr_last != null) {
-  if (f(wr_last) < -80.0) { will_state = "超卖"; push(sigs, "威廉超卖"); }
-  else if (f(wr_last) > -20.0) { will_state = "超买"; push(sigs, "威廉超买"); }
+  if (cm.f(wr_last) < -80.0) { will_state = "超卖"; push(sigs, "威廉超卖"); }
+  else if (cm.f(wr_last) > -20.0) { will_state = "超买"; push(sigs, "威廉超买"); }
 }
-let obv_ma = sma(obv_, 10);
+let obv_ma = cm.sma(obv_, 10);
 if (len(obv_ma) >= 2) {
-  let ob = f(obv_[len(obv_) - 1]); let obm = f(obv_ma[len(obv_ma) - 1]);
+  let ob = cm.f(obv_[len(obv_) - 1]); let obm = cm.f(obv_ma[len(obv_ma) - 1]);
   if (ob > obm) { obv_state = "放量"; push(sigs, "OBV放量"); }
 }
 let up = get(bol, "upper", []); let lo = get(bol, "lower", []);
 if (len(up) >= 1) {
-  if (c > f(up[len(up) - 1])) { boll_state = "破上轨"; push(sigs, "破上轨"); }
-  else if (c < f(lo[len(lo) - 1])) { boll_state = "破下轨"; push(sigs, "破下轨"); }
+  if (c > cm.f(up[len(up) - 1])) { boll_state = "破上轨"; push(sigs, "破上轨"); }
+  else if (c < cm.f(lo[len(lo) - 1])) { boll_state = "破下轨"; push(sigs, "破下轨"); }
 }
 
 // 绩效：近 5/20 日收益、60 日高/低、20 日年化波动率（样本口径）。
 let ret_5d = null; let ret_20d = null;
-if (n >= 6) { ret_5d = r2((c / f(close[n - 6]) - 1.0) * 100.0); }
-if (n >= 21) { ret_20d = r2((c / f(close[n - 21]) - 1.0) * 100.0); }
+if (n >= 6) { ret_5d = cm.r2((c / cm.f(close[n - 6]) - 1.0) * 100.0); }
+if (n >= 21) { ret_20d = cm.r2((c / cm.f(close[n - 21]) - 1.0) * 100.0); }
 let hi = null; let lo60 = null;
-if (n >= 1) { hi = f(high[0]); lo60 = f(low[0]); }
+if (n >= 1) { hi = cm.f(high[0]); lo60 = cm.f(low[0]); }
 for (let i = 0; i < n; i = i + 1) {
-  if (f(high[i]) > hi) { hi = f(high[i]); }
-  if (f(low[i]) < lo60) { lo60 = f(low[i]); }
+  if (cm.f(high[i]) > hi) { hi = cm.f(high[i]); }
+  if (cm.f(low[i]) < lo60) { lo60 = cm.f(low[i]); }
 }
 let vol20 = null;
 if (n >= 21) {
   let rets = [];
-  for (let i = n - 20; i < n; i = i + 1) { push(rets, f(close[i]) / f(close[i - 1]) - 1.0); }
+  for (let i = n - 20; i < n; i = i + 1) { push(rets, cm.f(close[i]) / cm.f(close[i - 1]) - 1.0); }
   let m = mean(rets);
   let var_ = 0.0;
   for (let i = 0; i < len(rets); i = i + 1) {
     let dlt = rets[i] - m;
     var_ = var_ + dlt * dlt;
   }
-  vol20 = r2(sqrt(var_ / (len(rets) - 1)) * 100.0);
+  vol20 = cm.r2(sqrt(var_ / (len(rets) - 1)) * 100.0);
 }
 
 // 风险指标（专业口径）：60 日最大回撤、20 日夏普（年化）、算术年化收益。
-let max_dd = 0.0; let pk = f(close[0]);
+let max_dd = 0.0; let pk = cm.f(close[0]);
 for (let i = 0; i < n; i = i + 1) {
-  if (f(close[i]) > pk) { pk = f(close[i]); }
-  let ddv = f(close[i]) / pk - 1.0;
+  if (cm.f(close[i]) > pk) { pk = cm.f(close[i]); }
+  let ddv = cm.f(close[i]) / pk - 1.0;
   if (ddv < max_dd) { max_dd = ddv; }
 }
-let max_drawdown = r2(-max_dd * 100.0);
+let max_drawdown = cm.r2(-max_dd * 100.0);
 let sharpe = null; let ann_return = null;
 if (n >= 21) {
   let rets2 = [];
-  for (let i = n - 20; i < n; i = i + 1) { push(rets2, f(close[i]) / f(close[i - 1]) - 1.0); }
+  for (let i = n - 20; i < n; i = i + 1) { push(rets2, cm.f(close[i]) / cm.f(close[i - 1]) - 1.0); }
   let m2 = mean(rets2);
   let v2 = 0.0;
   for (let i = 0; i < len(rets2); i = i + 1) { let dl = rets2[i] - m2; v2 = v2 + dl * dl; }
   let sd2 = sqrt(v2 / (len(rets2) - 1));
-  if (sd2 > 0.0) { sharpe = r2(m2 / sd2 * sqrt(252.0)); }
-  ann_return = r2((c / f(close[0]) - 1.0) / (n / 252.0));
+  if (sd2 > 0.0) { sharpe = cm.r2(m2 / sd2 * sqrt(252.0)); }
+  ann_return = cm.r2((c / cm.f(close[0]) - 1.0) / (n / 252.0));
 }
 
 // 历史信号触发点（供 K 线标注）：逐日扫描，凡信号触发记 {i, signal}。
@@ -161,23 +150,23 @@ func scan_marks() {
   let marks = [];
   for (let i = 20; i < n; i = i + 1) {
     let rv = rsi_[i];
-    if (rv != null and f(rv) < 30.0) { push(marks, { i: i, signal: "RSI超卖" }); }
-    if (rv != null and f(rv) > 70.0) { push(marks, { i: i, signal: "RSI超买" }); }
+    if (rv != null and cm.f(rv) < 30.0) { push(marks, { i: i, signal: "RSI超卖" }); }
+    if (rv != null and cm.f(rv) > 70.0) { push(marks, { i: i, signal: "RSI超买" }); }
     if (i >= 1) {
       let hv = hist[i];
-      if (hv != null and f(hv) > 0.0 and f(hist[i - 1]) <= 0.0) { push(marks, { i: i, signal: "MACD金叉" }); }
+      if (hv != null and cm.f(hv) > 0.0 and cm.f(hist[i - 1]) <= 0.0) { push(marks, { i: i, signal: "MACD金叉" }); }
     }
     if (i >= 1) {
       let kv = k[i]; let dv = dd[i];
-      if (kv != null and dv != null and f(kv) > f(dv) and f(k[i - 1]) <= f(dd[i - 1])) { push(marks, { i: i, signal: "KDJ金叉" }); }
+      if (kv != null and dv != null and cm.f(kv) > cm.f(dv) and cm.f(k[i - 1]) <= cm.f(dd[i - 1])) { push(marks, { i: i, signal: "KDJ金叉" }); }
     }
     let wv = wr[i];
-    if (wv != null and f(wv) < -80.0) { push(marks, { i: i, signal: "威廉超卖" }); }
+    if (wv != null and cm.f(wv) < -80.0) { push(marks, { i: i, signal: "威廉超卖" }); }
     let ob = obv_[i]; let obm = obv_ma[i];
-    if (ob != null and obm != null and f(ob) > f(obm)) { push(marks, { i: i, signal: "OBV放量" }); }
-    let uv = up[i]; let lv = lo[i]; let ci = f(close[i]);
-    if (uv != null and ci > f(uv)) { push(marks, { i: i, signal: "破上轨" }); }
-    if (lv != null and ci < f(lv)) { push(marks, { i: i, signal: "破下轨" }); }
+    if (ob != null and obm != null and cm.f(ob) > cm.f(obm)) { push(marks, { i: i, signal: "OBV放量" }); }
+    let uv = up[i]; let lv = lo[i]; let ci = cm.f(close[i]);
+    if (uv != null and ci > cm.f(uv)) { push(marks, { i: i, signal: "破上轨" }); }
+    if (lv != null and ci < cm.f(lv)) { push(marks, { i: i, signal: "破下轨" }); }
   }
   return marks;
 }
@@ -192,13 +181,13 @@ print(json({
   boll: { mid: clean(get(bol, "mid", [])), upper: clean(up), lower: clean(lo) },
   atr: clean(atr_), obv: clean(obv_), williams_r: clean(wr),
   verdict: {
-    signals: sigs, rsi: rsi_last != null ? r2(f(rsi_last)) : null, rsi_state: rsi_state,
+    signals: sigs, rsi: rsi_last != null ? cm.r2(cm.f(rsi_last)) : null, rsi_state: rsi_state,
     macd_state: macd_state, kdj_state: kdj_state,
-    williams_r: wr_last != null ? r2(f(wr_last)) : null, will_state: will_state,
+    williams_r: wr_last != null ? cm.r2(cm.f(wr_last)) : null, will_state: will_state,
     obv_state: obv_state, boll_state: boll_state,
   },
   perf: {
-    close: r2(c), change_pct: n >= 2 ? r2((c / f(close[n - 2]) - 1.0) * 100.0) : null,
+    close: cm.r2(c), change_pct: n >= 2 ? cm.r2((c / cm.f(close[n - 2]) - 1.0) * 100.0) : null,
     ret_5d: ret_5d, ret_20d: ret_20d, high_60d: hi, low_60d: lo60, volatility_20d: vol20,
     max_drawdown: max_drawdown, sharpe: sharpe, ann_return: ann_return,
   },

@@ -8,25 +8,14 @@
 //   equity[{t, nav, bench}], by_hold_note }。
 // 运行：DATA_DIR=... lume-core lume_scripts/strategy.lume
 
+import "common.lume" as cm;
+
 let d = env("DATA_DIR");
 if (d == null or str(d) == "") { d = "./assets/data"; }
 
 let idx = json(read_file(str(d) + "/index.json"));
 let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
 let stocks = get(idx, "stocks", []);
-
-func f(v) { return float(v); }
-func r2(v) { return round(v * 100.0) / 100.0; }
-func r4(v) { return round(v * 10000.0) / 10000.0; }
-func sma(src, n) {
-  let out = []; let acc = 0.0;
-  for (let i = 0; i < len(src); i = i + 1) {
-    acc = acc + f(src[i]);
-    if (i >= n) { acc = acc - f(src[i - n]); }
-    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
-  }
-  return out;
-}
 
 // 粗板块 → 索引（供哑变量；与 bundle_stock_data.py 的口径一致）。
 func sector_idx(name) {
@@ -53,7 +42,7 @@ for (let s in stocks) {
   let turn = get(o, "turnover", []);
   let n = len(close);
   if (n < 30) { continue; }
-  let ma20 = sma(close, 20);
+  let ma20 = cm.sma(close, 20);
   let rsi_ = rsi(close, 14);
   let macd_ = macd(close, 12, 26, 9);
   let hist = get(macd_, "hist", []);
@@ -64,7 +53,7 @@ for (let s in stocks) {
   let acc = 0.0; let accq = 0.0;
   push(pref, 0.0); push(prefq, 0.0);
   for (let i = 0; i < n; i = i + 1) {
-    let r = (i == 0) ? 0.0 : (f(close[i]) / f(close[i - 1]) - 1.0);
+    let r = (i == 0) ? 0.0 : (cm.f(close[i]) / cm.f(close[i - 1]) - 1.0);
     acc = acc + r; accq = accq + r * r;
     push(pref, acc); push(prefq, accq);
   }
@@ -110,18 +99,18 @@ for (let i = 0; i < n_stock; i = i + 1) {
   let n = len(close);
   let ma20 = get(o, "ma20", []); let rsi_ = get(o, "rsi", []);
   let hist = get(o, "hist", []); let vol20 = get(o, "vol20", []);
-  let turn = get(o, "turn", []); let sec = f(get(o, "sector", 7));
+  let turn = get(o, "turn", []); let sec = cm.f(get(o, "sector", 7));
   for (let di = day0; di < day1; di = di + 1) {
     if (di + 5 >= n) { continue; }
-    let c = f(close[di]);
+    let c = cm.f(close[di]);
     if (c <= 0.0) { continue; }
-    let mom5 = di >= 5 ? (c / f(close[di - 5]) - 1.0) : 0.0;
-    let ma = ma20[di]; let ma_ratio = ma != null and f(ma) > 0.0 ? (c / f(ma) - 1.0) : 0.0;
-    let rv = rsi_[di]; let frsi = rv != null ? f(rv) : 50.0;
-    let hv = hist[di]; let fmacd = hv != null ? f(hv) : 0.0;
-    let vv = vol20[di]; let fvol = vv != null ? f(vv) : 0.0;
-    let tv = turn[di]; let fturn = tv != null ? f(tv) : 0.0;
-    let y = f(close[di + 5]) / c - 1.0;
+    let mom5 = di >= 5 ? (c / cm.f(close[di - 5]) - 1.0) : 0.0;
+    let ma = ma20[di]; let ma_ratio = ma != null and cm.f(ma) > 0.0 ? (c / cm.f(ma) - 1.0) : 0.0;
+    let rv = rsi_[di]; let frsi = rv != null ? cm.f(rv) : 50.0;
+    let hv = hist[di]; let fmacd = hv != null ? cm.f(hv) : 0.0;
+    let vv = vol20[di]; let fvol = vv != null ? cm.f(vv) : 0.0;
+    let tv = turn[di]; let fturn = tv != null ? cm.f(tv) : 0.0;
+    let y = cm.f(close[di + 5]) / c - 1.0;
     push(samples, {
       di: di, code: code,
       x: [mom5, ma_ratio, frsi, fmacd, fvol, fturn, sec],
@@ -167,16 +156,16 @@ if (len(samples) < 20) {
     // (code, di) → score 映射（回测按日选股用）。
     let pred_map = {};
     for (let i = 0; i < len(test_keys); i = i + 1) {
-      put(pred_map, str(get(get(test_keys, i), "code")) + ":" + str(get(get(test_keys, i), "di")), f(pred[i]));
+      put(pred_map, str(get(get(test_keys, i), "code")) + ":" + str(get(get(test_keys, i), "di")), cm.f(pred[i]));
     }
 
     // IC：测试集 score 与 未来 5 日收益 的 Pearson 相关。
     let ms = 0.0; let my = 0.0; let nt = len(yte);
-    for (let i = 0; i < nt; i = i + 1) { ms = ms + f(pred[i]); my = my + f(yte[i]); }
+    for (let i = 0; i < nt; i = i + 1) { ms = ms + cm.f(pred[i]); my = my + cm.f(yte[i]); }
     ms = ms / nt; my = my / nt;
     let cov = 0.0; let vs = 0.0; let vy = 0.0;
     for (let i = 0; i < nt; i = i + 1) {
-      let ds = f(pred[i]) - ms; let dy = f(yte[i]) - my;
+      let ds = cm.f(pred[i]) - ms; let dy = cm.f(yte[i]) - my;
       cov = cov + ds * dy; vs = vs + ds * ds; vy = vy + dy * dy;
     }
     let ic = vs > 0.0 and vy > 0.0 ? cov / (sqrt(vs) * sqrt(vy)) : 0.0;
@@ -205,7 +194,7 @@ if (len(samples) < 20) {
       for (let k = 0; k < top_n and len(pool) > 0; k = k + 1) {
         let bi = 0;
         for (let i = 1; i < len(pool); i = i + 1) {
-          if (f(get(get(pool, i), "s", 0)) > f(get(get(pool, bi), "s", 0))) { bi = i; }
+          if (cm.f(get(get(pool, i), "s", 0)) > cm.f(get(get(pool, bi), "s", 0))) { bi = i; }
         }
         let t = get(pool, bi);
         push(sel, t.code);
@@ -216,13 +205,13 @@ if (len(samples) < 20) {
       for (let i = 0; i < len(pool); i = i + 1) {
         let code = get(get(pool, i), "code");
         let o = get(per, code); let close = get(o, "close", []);
-        let r = f(close[di + 1]) / f(close[di]) - 1.0;
+        let r = cm.f(close[di + 1]) / cm.f(close[di]) - 1.0;
         br = br + r;
       }
       br = br / len(pool);
       for (let i = 0; i < len(sel); i = i + 1) {
         let o = get(per, get(sel, i)); let close = get(o, "close", []);
-        let r = f(close[di + 1]) / f(close[di]) - 1.0;
+        let r = cm.f(close[di + 1]) / cm.f(close[di]) - 1.0;
         pr = pr + r;
       }
       pr = pr / len(sel);
@@ -234,19 +223,19 @@ if (len(samples) < 20) {
       let dd = nav / peak - 1.0;
       if (dd < maxdd) { maxdd = dd; }
       // 当日 IC（score 与 次日~5日？此处用 score 与 y 近似——简化：跳过逐日 IC）
-      push(eq, { t: di, nav: r4(nav), bench: r4(bench) });
+      push(eq, { t: di, nav: cm.r4(nav), bench: cm.r4(bench) });
     }
 
     print(json({
       ok: true, latest: str(get(idx, "latest", "")),
       n_train: len(Xtr), n_test: len(Xte), top_n: top_n, universe: n_stock,
-      ic: r4(ic),
+      ic: cm.r4(ic),
       metrics: {
-        days: days_cnt, win_rate: days_cnt > 0 ? r2(100.0 * wins / days_cnt) : 0.0,
-        total_ret: r2((nav - 1.0) * 100.0), bench_ret: r2((bench - 1.0) * 100.0),
-        max_drawdown: r2(-maxdd * 100.0),
-        daily_avg: days_cnt > 0 ? r4(sum_ret / days_cnt * 100.0) : 0.0,
-        daily_bench: days_cnt > 0 ? r4(sum_bench / days_cnt * 100.0) : 0.0,
+        days: days_cnt, win_rate: days_cnt > 0 ? cm.r2(100.0 * wins / days_cnt) : 0.0,
+        total_ret: cm.r2((nav - 1.0) * 100.0), bench_ret: cm.r2((bench - 1.0) * 100.0),
+        max_drawdown: cm.r2(-maxdd * 100.0),
+        daily_avg: days_cnt > 0 ? cm.r4(sum_ret / days_cnt * 100.0) : 0.0,
+        daily_bench: days_cnt > 0 ? cm.r4(sum_bench / days_cnt * 100.0) : 0.0,
       },
       equity: eq,
       note: "GBDT 信号（技术面 7 维特征）· 时间分割样本外 · 等权 top5 · 每日再平衡；小样本演示",
