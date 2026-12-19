@@ -9,6 +9,10 @@ import 'tabs/sector_tab.dart';
 import 'tabs/strategy_tab.dart';
 import 'tabs/track_tab.dart';
 
+void main() {
+  runApp(const LumeStockApp());
+}
+
 class LumeStockApp extends StatelessWidget {
   const LumeStockApp({super.key});
 

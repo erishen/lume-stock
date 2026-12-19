@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lume_stock/main.dart';
 import 'package:lume_stock/screens/stock_screen.dart';
 import 'package:lume_stock/tabs/scan_tab.dart';
 import 'package:lume_stock/services/data_models.dart';
@@ -134,5 +135,12 @@ void main() {
     );
     expect(find.text('当日信号'), findsOneWidget);
     expect(find.textContaining('威廉超卖'), findsWidgets);
+  });
+
+  testWidgets('App 入口：main() 存在且外壳可构建', (tester) async {
+    // 拆分 main.dart 时曾漏掉顶层 main()，analyze 与既有测试都没发现，
+    // 直到真机启动才暴露（isolate 起不来）。这条测试专门守住入口。
+    await tester.pumpWidget(const LumeStockApp());
+    expect(find.byType(HomeShell), findsOneWidget);
   });
 }
