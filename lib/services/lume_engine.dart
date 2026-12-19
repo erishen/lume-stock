@@ -18,18 +18,20 @@ import 'data_models.dart';
 class LumeEngine {
   LumeEngine._();
 
-  /// lume 脚本清单（随包 assets，运行时复制到应用目录供二进制读取）。
-  static const _scripts = [
-    'universe.lume',
-    'stock.lume',
-    'sector.lume',
-    'compare.lume',
-    'track.lume',
-    'backtest.lume',
-    'strategy.lume',
-    'walkforward.lume',
-    'lowturn_pit.lume',
-  ];
+  /// lume 脚本清单：从 asset manifest 动态发现，而不是硬编码数组。
+  ///
+  /// 硬编码版本曾在新增 `common.lume`（被九个脚本 import）时漏掉同步 —— 构建、
+  /// analyze、单元测试全绿，只有真机才会因 `import "common.lume"` 找不到文件而
+  /// 全盘失败。改为列 manifest 后，新增脚本不需要再改任何 Dart 代码。
+  static Future<List<String>> _scriptNames() async {
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    return manifest
+        .listAssets()
+        .where((a) => a.startsWith('lume_scripts/') && a.endsWith('.lume'))
+        .map((a) => a.substring('lume_scripts/'.length))
+        .toList()
+      ..sort();
+  }
 
   /// Android 上定位 `liblume.so` 的通道（MainActivity 提供 nativeLibraryDir）。
   static const _channel = MethodChannel('flutter_app/lume');
@@ -85,7 +87,7 @@ class LumeEngine {
       final support = await getApplicationSupportDirectory();
       final dir = Directory('${support.path}/lume_scripts');
       await dir.create(recursive: true);
-      for (final name in _scripts) {
+      for (final name in await _scriptNames()) {
         final raw = await rootBundle.loadString('lume_scripts/$name');
         await File('${dir.path}/$name').writeAsString(raw, flush: true);
       }
