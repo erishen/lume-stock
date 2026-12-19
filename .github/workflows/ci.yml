@@ -71,4 +71,9 @@ jobs:
           /usr/local/bin/lume-core --version
 
       - name: lume script check
-        run: make lume-check LUME_CORE=/usr/local/bin/lume-core
+        run: |
+          set -eu
+          # 不走 make 的封装：它会吞掉 lume-core 的 stderr，CI 里只剩一句 FAIL。
+          for s in lume_scripts/*.lume; do
+            /usr/local/bin/lume-core --check "$s"
+          done
