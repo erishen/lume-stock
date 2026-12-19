@@ -69,8 +69,8 @@ build-apk: ## 构建 Android debug APK（需先 lume-android 放置 liblume.so�
 # "不是更新"而拒绝覆盖安装。这里用提交数兜底；也可 make ... BUILD=42 显式指定。
 BUILD ?= $(shell git rev-list --count HEAD)
 
-build-apk-release: ## 构建 Android release APK（versionCode 自动取提交数）
-	$(FLUTTER) build apk --release --build-number=$(BUILD)
+build-apk-release: ## 构建 release APK（按 ABI 拆分，versionCode 取提交数）
+	$(FLUTTER) build apk --release --build-number=$(BUILD) --split-per-abi
 
 lume-android: ## 交叉编译 lume-core 三 ABI、放进 jniLibs 并重建 debug APK
 	bash tool/build_lume_android.sh

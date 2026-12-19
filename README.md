@@ -177,6 +177,20 @@ make build-apk-release BUILD=42   # 显式指定
 
 debug 包仍是 `+1`，本地反复 `adb install -r` 不受影响。
 
+### 产物与体积
+
+release 默认按 ABI 拆分（`--split-per-abi`）：
+
+| 产物 | 体积 |
+|---|---|
+| `app-arm64-v8a-release.apk` | 13.6MB |
+| `app-armeabi-v7a-release.apk` | 13.1MB |
+| `app-x86_64-release.apk` | 13.8MB |
+
+对比：合并成单包是 27MB —— 三个 ABI 各带一份 Flutter 引擎，单包会把另外两份
+白白塞进去。行情数据（`pit.json` 12.8MB + `ohlcv.json` 5.1MB，APK 内压缩后约
+10MB）由样本规模决定，不随 ABI 变化。
+
 ## 数据来源与使用限制
 
 行情与 PIT 数据来自公开抓取源（akshare / 东方财富 / 腾讯），**版权归交易所与原数据源
