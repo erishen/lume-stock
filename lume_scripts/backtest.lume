@@ -1,0 +1,146 @@
+// backtest.lume —— 单信号事件研究回测（CAR 路径 + 持有期统计）。
+// 口径与 lume-scanner 一致；在样本内（36 只 × 60 日）凡 SIGNAL 触发且其后
+// 有 HOLD 个交易日，记为一个事件。输出：
+//   path:    触发后 t=0..HOLD 的【平均累计收益】路径（CAR，事件研究标准方法）
+//   by_hold: 持有 5/10/20 日的平均收益（持有期敏感性）
+//   n/win_rate/avg/best/worst/max_drawdown: 持有 HOLD 日的统计
+// 输入：环境变量 DATA_DIR、SIGNAL（信号名）、HOLD（持有交易日数，默认 5）。
+// 运行：DATA_DIR=... SIGNAL=MACD金叉 HOLD=5 lume-core lume_scripts/backtest.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+let signal = str(env("SIGNAL"));
+if (signal == "" or signal == "null") { error("SIGNAL 未设置"); }
+let hold = 5;
+let hv = str(env("HOLD"));
+if (hv != "" and hv != "null") { hold = int(hv); }
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+func r4(v) { return round(v * 10000.0) / 10000.0; }
+func sma(src, n) {
+  let out = []; let acc = 0.0;
+  for (let i = 0; i < len(src); i = i + 1) {
+    acc = acc + f(src[i]);
+    if (i >= n) { acc = acc - f(src[i - n]); }
+    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
+  }
+  return out;
+}
+
+// 信号触发判定（第 i 日是否触发 signal；指标序列已算好）。
+func hit(i, close, rsi_, hist, k, dd, wr, obv_, obv_ma, up, lo) {
+  if (signal == "RSI超卖") { let v = rsi_[i]; return v != null and f(v) < 30.0; }
+  if (signal == "RSI超买") { let v = rsi_[i]; return v != null and f(v) > 70.0; }
+  if (signal == "MACD金叉") {
+    if (i < 1) { return false; }
+    let h = hist[i]; return h != null and f(h) > 0.0 and f(hist[i - 1]) <= 0.0;
+  }
+  if (signal == "KDJ金叉") {
+    if (i < 1) { return false; }
+    let kv = k[i]; let dv = dd[i];
+    return kv != null and dv != null and f(kv) > f(dv) and f(k[i - 1]) <= f(dd[i - 1]);
+  }
+  if (signal == "威廉超卖") { let v = wr[i]; return v != null and f(v) < -80.0; }
+  if (signal == "OBV放量") {
+    let ob = obv_[i]; let obm = obv_ma[i];
+    return ob != null and obm != null and f(ob) > f(obm);
+  }
+  if (signal == "破上轨") { let v = up[i]; return v != null and f(close[i]) > f(v); }
+  if (signal == "破下轨") { let v = lo[i]; return v != null and f(close[i]) < f(v); }
+  return false;
+}
+
+// CAR 路径累加器（t=0..hold）：sums[t] / cnt，路径最大回撤。
+let sums = {};   // str(t) -> 累计收益和
+let cnt = 0;
+let n_win = 0;
+let sum_ret = 0.0;
+let best = -1e18; let worst = 1e18;
+let by5 = 0.0; let by5n = 0; let by10 = 0.0; let by10n = 0; let by20 = 0.0; let by20n = 0;
+
+for (let s in stocks) {
+  let code = str(get(s, "code", ""));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let close = get(o, "close", []);
+  let high = get(o, "high", []);
+  let low = get(o, "low", []);
+  let vol = get(o, "volume", []);
+  let n = len(close);
+  if (n < 30) { continue; }
+
+  let rsi_ = rsi(close, 14);
+  let macd_ = macd(close, 12, 26, 9);
+  let hist = get(macd_, "hist", []);
+  let kdj_ = kdj(high, low, close, 9);
+  let k = get(kdj_, "k", []); let dd = get(kdj_, "d", []);
+  let wr = williams_r(high, low, close, 14);
+  let obv_ = obv(close, vol);
+  let obv_ma = sma(obv_, 10);
+  let bol = bollinger(close, 20, 2.0);
+  let up = get(bol, "upper", []); let lo = get(bol, "lower", []);
+
+  for (let i = 20; i < n - hold; i = i + 1) {
+    if (!hit(i, close, rsi_, hist, k, dd, wr, obv_, obv_ma, up, lo)) { continue; }
+    cnt = cnt + 1;
+    let ret = f(close[i + hold]) / f(close[i]) - 1.0;
+    sum_ret = sum_ret + ret;
+    if (ret > 0.0) { n_win = n_win + 1; }
+    if (ret > best) { best = ret; }
+    if (ret < worst) { worst = ret; }
+    // CAR：触发后 t=0..hold 的相对收益（t=0 恒 0）。
+    for (let t = 0; t <= hold; t = t + 1) {
+      let rel = f(close[i + t]) / f(close[i]) - 1.0;
+      let key = str(t);
+      let acc = get(sums, key, 0.0);
+      put(sums, key, acc + rel);
+    }
+    // 持有期敏感性（5/10/20，若样本够）。
+    if (i + 5 < n) { by5 = by5 + f(close[i + 5]) / f(close[i]) - 1.0; by5n = by5n + 1; }
+    if (i + 10 < n) { by10 = by10 + f(close[i + 10]) / f(close[i]) - 1.0; by10n = by10n + 1; }
+    if (i + 20 < n) { by20 = by20 + f(close[i + 20]) / f(close[i]) - 1.0; by20n = by20n + 1; }
+  }
+}
+
+if (cnt == 0) {
+  print(json({ ok: true, latest: str(get(idx, "latest", "")), signal: signal, hold: hold,
+    n: 0, note: "样本内无该信号触发（或样本不足）" }));
+} else {
+  // CAR 平均路径。
+  let path = [];
+  for (let t = 0; t <= hold; t = t + 1) {
+    let key = str(t);
+    push(path, { t: t, avg_pct: r2(get(sums, key, 0.0) / cnt * 100.0) });
+  }
+  // 从平均路径算最大回撤（%）。
+  let peak = 0.0; let maxdd = 0.0;
+  for (let t = 0; t <= hold; t = t + 1) {
+    let v = f(get(sums, str(t), 0.0)) / cnt * 100.0;
+    if (v > peak) { peak = v; }
+    let dd = v - peak;
+    if (dd < maxdd) { maxdd = dd; }
+  }
+let ocodes = keys(ohlcv);
+let n_days2 = 0;
+if (len(ocodes) > 0) {
+  let o0 = get(ohlcv, get(ocodes, 0));
+  n_days2 = len(get(o0, "close", []));
+}
+print(json({
+    ok: true, latest: str(get(idx, "latest", "")), signal: signal, hold: hold,
+    n: cnt, win_rate: r2(100.0 * n_win / cnt), avg: r4(sum_ret / cnt * 100.0),
+    best: r2(best * 100.0), worst: r2(worst * 100.0), max_drawdown: r2(-maxdd),
+    path: path,
+    by_hold: {
+      "5": by5n > 0 ? r4(by5 / by5n * 100.0) : null,
+      "10": by10n > 0 ? r4(by10 / by10n * 100.0) : null,
+      "20": by20n > 0 ? r4(by20 / by20n * 100.0) : null,
+    },
+    note: "样本 " + str(len(stocks)) + " 只 × " + str(n_days2) + " 交易日；事件研究 CAR（触发后平均累计收益）；小样本，仅供工程演示",
+  }));
+}

@@ -1,0 +1,66 @@
+// compare.lume —— 多股归一化累计收益对比（基准=各自首日收盘 100）。
+// 输入：环境变量 DATA_DIR、CODES（逗号分隔的裸 6 位代码，最多 4 只）。
+// 输出：一行 JSON { ok, latest, dates[], series:[{code,name,sector,values[],
+//   ret_5d,ret_20d,vol_20d,last}] }。values 与 dates 等长，首日=100。
+// 运行：DATA_DIR=... CODES=600839,600410 lume-core lume_scripts/compare.lume
+
+let d = env("DATA_DIR");
+if (d == null or str(d) == "") { d = "./assets/data"; }
+let codes = str(env("CODES"));
+if (codes == "" or codes == "null") { error("CODES 未设置"); }
+let code_list = [];
+for (let tok in split(codes, ",")) {
+  let t = str(tok);
+  if (t != "") { push(code_list, t); }
+}
+
+let idx = json(read_file(str(d) + "/index.json"));
+let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
+let stocks = get(idx, "stocks", []);
+
+func f(v) { return float(v); }
+func r2(v) { return round(v * 100.0) / 100.0; }
+func r3(v) { return round(v * 1000.0) / 1000.0; }
+
+// 名称/板块查找。
+func meta(code) {
+  for (let s in stocks) {
+    if (str(get(s, "code", "")) == code) {
+      return { name: str(get(s, "name", "")), sector: str(get(s, "sector", "")) };
+    }
+  }
+  return { name: code, sector: "" };
+}
+
+let series = [];
+let dates = [];
+let first = true;
+for (let i = 0; i < len(code_list) and i < 4; i = i + 1) {
+  let code = str(get(code_list, i));
+  let o = get(ohlcv, code, null);
+  if (o == null) { continue; }
+  let close = get(o, "close", []);
+  let n = len(close);
+  if (n < 21) { continue; }
+  if (first) { dates = get(o, "dates", []); first = false; }
+  let base = f(close[0]);
+  let values = [];
+  for (let j = 0; j < n; j = j + 1) { push(values, r3(f(close[j]) / base * 100.0)); }
+  let c = f(close[n - 1]);
+  let ret5 = (c / f(close[n - 6]) - 1.0) * 100.0;
+  let ret20 = (c / f(close[n - 21]) - 1.0) * 100.0;
+  // 20 日年化波动率。
+  let rets = [];
+  for (let j = n - 20; j < n; j = j + 1) { push(rets, f(close[j]) / f(close[j - 1]) - 1.0); }
+  let m = mean(rets);
+  let var_ = 0.0;
+  for (let j = 0; j < len(rets); j = j + 1) { let dlt = rets[j] - m; var_ = var_ + dlt * dlt; }
+  let vol20 = r2(sqrt(var_ / (len(rets) - 1)) * 100.0);
+  let mt = meta(code);
+  push(series, {
+    code: code, name: mt.name, sector: mt.sector,
+    values: values, ret_5d: r2(ret5), ret_20d: r2(ret20), vol_20d: vol20, last: r2(c),
+  });
+}
+
+print(json({ ok: true, latest: str(get(idx, "latest", "")), dates: dates, series: series }));
