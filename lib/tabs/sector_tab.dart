@@ -6,12 +6,15 @@ import '../screens/stock_screen.dart';
 import '../widgets/common.dart';
 
 class SectorTab extends StatelessWidget {
-  const SectorTab({super.key});
+  const SectorTab({super.key, this.loader});
+
+  /// 测试注入点：为空时走真实 LumeEngine。
+  final Future<SectorData?> Function()? loader;
 
   @override
   Widget build(BuildContext context) {
     return Loadable<SectorData>(
-      load: LumeEngine.loadSector,
+      load: loader ?? LumeEngine.loadSector,
       builder: (data) {
         if (data.sectors.isEmpty) {
           return const Center(child: Text('暂无板块数据'));
