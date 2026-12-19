@@ -164,6 +164,19 @@ lume-core 在 Android 上以**可执行 ELF**（`liblume.so` 名义）随 APK �
 - 数据与脚本经 Flutter assets 打包（`assets/data/` + `lume_scripts/`），运行期复制到
   应用 support 目录供 lume-core 读取。
 
+### 版本号
+
+`pubspec.yaml` 的 `version: 1.0.0+1` 里，`1.0.0` 是 versionName、`+1` 是 versionCode。
+**versionCode 必须递增**，否则 Android 会判定「不是更新」并拒绝覆盖安装。
+`make build-apk-release` 已用 git 提交数作 versionCode：
+
+```bash
+make build-apk-release            # versionCode = git rev-list --count HEAD
+make build-apk-release BUILD=42   # 显式指定
+```
+
+debug 包仍是 `+1`，本地反复 `adb install -r` 不受影响。
+
 ## 数据来源与使用限制
 
 行情与 PIT 数据来自公开抓取源（akshare / 东方财富 / 腾讯），**版权归交易所与原数据源
