@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lume_stock/main.dart';
+import 'package:lume_stock/screens/stock_screen.dart';
+import 'package:lume_stock/tabs/scan_tab.dart';
 import 'package:lume_stock/services/data_models.dart';
 import 'package:material_ui/material_ui.dart';
 
