@@ -30,15 +30,24 @@ class _CompareTabState extends State<CompareTab> {
   }
 
   Future<void> _loadPool() async {
-    final stocks = await (widget.poolLoader ?? LumeEngine.loadUniverse)();
-    if (!mounted) return;
-    if (stocks == null || stocks.isEmpty) return;
-    setState(() {
-      _pool = stocks;
-      for (var i = 0; i < _codes.length; i++) {
-        _codes[i] = stocks[i].code;
-      }
-    });
+    try {
+      final stocks = await (widget.poolLoader ?? LumeEngine.loadUniverse)();
+      if (!mounted) return;
+      if (stocks == null || stocks.isEmpty) return;
+      setState(() {
+        _pool = stocks;
+        for (var i = 0; i < _codes.length; i++) {
+          _codes[i] = stocks[i].code;
+        }
+      });
+    } catch (e) {
+      // 池加载失败必须落到错误态：否则异常逃逸，界面永远停在 spinner。
+      if (!mounted) return;
+      setState(() {
+        _error = '$e';
+        _loading = false;
+      });
+    }
   }
 
   Future<void> _run() async {
@@ -68,6 +77,8 @@ class _CompareTabState extends State<CompareTab> {
   Widget build(BuildContext context) {
     final pool = _pool;
     if (pool == null) {
+      // 池加载失败时给错误态，而不是无限转圈。
+      if (_error != null) return ErrorBox(message: _error!, onRetry: _loadPool);
       return const Center(child: CircularProgressIndicator());
     }
     return ListView(
