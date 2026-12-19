@@ -48,8 +48,10 @@ make build && make run
 make lume-android    # 或分步: make lume-no-apk && make build-apk
 ```
 
-> lume-core 二进制必须存在（macOS `~/.local/bin/lume-core` v0.15.0），否则 App 显示
-> 「lume-core 不可用」。数据更新：`make data` 重新打包 + 重建产物。
+> lume-core 二进制必须存在（macOS `~/.local/bin/lume-core` **v0.16.10**，与 CI 固定版本一致），
+> 否则 App 显示「lume-core 不可用」。**不要用 0.15.0**：它的 Linux 构建缺 `error()`
+> 内置函数，`backtest` / `compare` / `stock` 三个脚本在 CI 上会检查失败（macOS 构建反而正常）。
+> 数据更新：`make data` 重新打包 + 重建产物。
 
 ## lume 脚本
 
