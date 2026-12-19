@@ -6,6 +6,7 @@ import 'package:lume_stock/tabs/pit_tab.dart';
 import 'package:lume_stock/tabs/sector_tab.dart';
 import 'package:lume_stock/tabs/strategy_tab.dart';
 import 'package:lume_stock/tabs/track_tab.dart';
+import 'package:lume_stock/widgets/charts.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 各 Tab 的渲染冒烟测试：注入固定数据，断言关键字段真的画出来了。
@@ -153,5 +154,45 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.textContaining('免责声明'), findsOneWidget);
+  });
+
+  testWidgets('CompareTab：点「对比」后渲染归一化曲线与逐股统计', (tester) async {
+    final pool = [
+      _sig('600839', '四川长虹'),
+      _sig('600410', '华胜天成'),
+      _sig('300308', '中际旭创'),
+    ];
+    final data = CompareData.fromMap({
+      'ok': true,
+      'latest': '2026-12-07',
+      'dates': ['2026-11-03', '2026-12-07'],
+      'series': [
+        {
+          'code': '600839',
+          'name': '四川长虹',
+          'sector': '制造',
+          'values': [100.0, 133.429],
+          'ret_5d': 5.0,
+          'ret_20d': 82.64,
+          'vol_20d': 5.31,
+          'last': 9.26,
+        },
+      ],
+    });
+    await tester.pumpWidget(
+      _host(
+        CompareTab(
+          poolLoader: () async => pool,
+          compareLoader: (_) async => data,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('对比'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('归一化累计收益'), findsOneWidget);
+    expect(find.byType(MultiSeriesChart), findsOneWidget);
+    expect(find.textContaining('四川长虹'), findsWidgets);
   });
 }
