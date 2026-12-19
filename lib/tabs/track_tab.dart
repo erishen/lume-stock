@@ -6,7 +6,10 @@ import '../widgets/charts.dart';
 import '../widgets/common.dart';
 
 class TrackTab extends StatefulWidget {
-  const TrackTab({super.key});
+  const TrackTab({super.key, this.loader});
+
+  /// 测试注入点：为空时走真实 LumeEngine。
+  final Future<TrackData?> Function()? loader;
 
   @override
   State<TrackTab> createState() => _TrackTabState();
@@ -30,7 +33,7 @@ class _TrackTabState extends State<TrackTab> {
   @override
   Widget build(BuildContext context) {
     return Loadable<TrackData>(
-      load: LumeEngine.loadTrack,
+      load: widget.loader ?? LumeEngine.loadTrack,
       builder: (data) {
         return ListView(
           padding: const EdgeInsets.all(12),

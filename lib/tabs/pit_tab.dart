@@ -6,7 +6,10 @@ import '../widgets/charts.dart';
 import '../widgets/common.dart';
 
 class PitTab extends StatefulWidget {
-  const PitTab({super.key});
+  const PitTab({super.key, this.loader});
+
+  /// 测试注入点：为空时走真实 LumeEngine。
+  final Future<PitLowturnData?> Function()? loader;
 
   @override
   State<PitTab> createState() => _PitTabState();
@@ -50,7 +53,9 @@ class _PitTabState extends State<PitTab> {
         Expanded(
           child: Loadable<PitLowturnData>(
             key: ValueKey('$_topN-$_rebal-$_recalc'),
-            load: () => LumeEngine.loadPitLowturn(topN: _topN, rebal: _rebal),
+            load:
+                widget.loader ??
+                () => LumeEngine.loadPitLowturn(topN: _topN, rebal: _rebal),
             builder: (data) => _buildResult(data),
           ),
         ),

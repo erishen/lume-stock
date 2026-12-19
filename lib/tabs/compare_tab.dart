@@ -6,7 +6,11 @@ import '../widgets/charts.dart';
 import '../widgets/common.dart';
 
 class CompareTab extends StatefulWidget {
-  const CompareTab({super.key});
+  const CompareTab({super.key, this.poolLoader, this.compareLoader});
+
+  /// 测试注入点：为空时走真实 LumeEngine（股票池 / 对比结果两段）。
+  final Future<List<StockSignal>?> Function()? poolLoader;
+  final Future<CompareData?> Function(List<String>)? compareLoader;
 
   @override
   State<CompareTab> createState() => _CompareTabState();
@@ -26,7 +30,7 @@ class _CompareTabState extends State<CompareTab> {
   }
 
   Future<void> _loadPool() async {
-    final stocks = await LumeEngine.loadUniverse();
+    final stocks = await (widget.poolLoader ?? LumeEngine.loadUniverse)();
     if (!mounted) return;
     if (stocks == null || stocks.isEmpty) return;
     setState(() {
@@ -45,7 +49,7 @@ class _CompareTabState extends State<CompareTab> {
       _error = null;
     });
     try {
-      final d = await LumeEngine.loadCompare(picked);
+      final d = await (widget.compareLoader ?? LumeEngine.loadCompare)(picked);
       if (!mounted) return;
       setState(() {
         _data = d;

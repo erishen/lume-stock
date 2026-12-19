@@ -6,7 +6,10 @@ import '../widgets/charts.dart';
 import '../widgets/common.dart';
 
 class StrategyTab extends StatefulWidget {
-  const StrategyTab({super.key});
+  const StrategyTab({super.key, this.loader});
+
+  /// 测试注入点：覆盖 split / walkforward 两种模式。
+  final Future<StrategyData?> Function()? loader;
 
   @override
   State<StrategyTab> createState() => _StrategyTabState();
@@ -124,14 +127,15 @@ class _StrategyTabState extends State<StrategyTab> {
           child: Loadable<StrategyData>(
             key: ValueKey('$_mode-$_recalc'),
             load: _mode == 'wf'
-                ? () => LumeEngine.loadWalkforward(
-                    topN: _topN,
-                    window: _window,
-                    rebal: _rebal,
-                    retrainEvery: _retrain,
-                    crossZs: _crossZs,
-                  )
-                : LumeEngine.loadStrategy,
+                ? (widget.loader ??
+                      () => LumeEngine.loadWalkforward(
+                        topN: _topN,
+                        window: _window,
+                        rebal: _rebal,
+                        retrainEvery: _retrain,
+                        crossZs: _crossZs,
+                      ))
+                : (widget.loader ?? LumeEngine.loadStrategy),
             builder: (data) => _buildResult(data),
           ),
         ),
