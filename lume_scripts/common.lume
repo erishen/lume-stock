@@ -1,0 +1,22 @@
+// common.lume —— 各脚本共用的数值与序列工具。
+//
+// 此前 f / r2 / r3 / r4 / last / sma 在 9 个脚本里逐字复制
+// （f ×9、r2 ×8、r4 ×5、r3 ×1、last ×3、sma ×6）。集中到一处后，
+// 改指标口径只需改这里，不必再同步九份拷贝。
+//
+// 用法：import "common.lume" as c;  然后 c.r2(x) / c.sma(arr, 5)
+
+export func f(v) { return float(v); }
+export func r2(v) { return round(v * 100.0) / 100.0; }
+export func r3(v) { return round(v * 1000.0) / 1000.0; }
+export func r4(v) { return round(v * 10000.0) / 10000.0; }
+export func last(arr) { return arr[len(arr) - 1]; }
+export func sma(src, n) {
+  let out = []; let acc = 0.0;
+  for (let i = 0; i < len(src); i = i + 1) {
+    acc = acc + f(src[i]);
+    if (i >= n) { acc = acc - f(src[i - n]); }
+    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
+  }
+  return out;
+}

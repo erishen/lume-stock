@@ -6,25 +6,14 @@
 //   note }，按 n 降序。
 // 运行：DATA_DIR=... lume-core lume_scripts/track.lume
 
+import "common.lume" as cm;
+
 let d = env("DATA_DIR");
 if (d == null or str(d) == "") { d = "./assets/data"; }
 
 let idx = json(read_file(str(d) + "/index.json"));
 let ohlcv = json(read_file(str(d) + "/ohlcv.json"));
 let stocks = get(idx, "stocks", []);
-
-func f(v) { return float(v); }
-func r2(v) { return round(v * 100.0) / 100.0; }
-func r4(v) { return round(v * 10000.0) / 10000.0; }
-func sma(src, n) {
-  let out = []; let acc = 0.0;
-  for (let i = 0; i < len(src); i = i + 1) {
-    acc = acc + f(src[i]);
-    if (i >= n) { acc = acc - f(src[i - n]); }
-    if (i >= n - 1) { push(out, acc / n); } else { push(out, null); }
-  }
-  return out;
-}
 
 let agg = {}; // name -> {n,win,sum,best,worst}
 func bump(name, fwd5) {
@@ -58,25 +47,25 @@ for (let s in stocks) {
   let k = get(kdj_, "k", []); let dd = get(kdj_, "d", []);
   let wr = williams_r(high, low, close, 14);
   let obv_ = obv(close, vol);
-  let obv_ma = sma(obv_, 10);
+  let obv_ma = cm.sma(obv_, 10);
   let bol = bollinger(close, 20, 2.0);
   let up = get(bol, "upper", []); let lo = get(bol, "lower", []);
 
   // 逐日扫信号；只需 i+5 < n 的前瞻收益。
   for (let i = 20; i < n - 5; i = i + 1) {
-    let c = f(close[i]);
-    let fwd5 = f(close[i + 5]) / c - 1.0;
+    let c = cm.f(close[i]);
+    let fwd5 = cm.f(close[i + 5]) / c - 1.0;
     let rv = rsi_[i]; let hv = hist[i]; let kv = k[i]; let dv = dd[i];
     let wv = wr[i]; let ob = obv_[i]; let obm = obv_ma[i];
     let uv = up[i]; let lv = lo[i];
-    if (rv != null and f(rv) < 30.0) { bump("RSI超卖", fwd5); }
-    if (rv != null and f(rv) > 70.0) { bump("RSI超买", fwd5); }
-    if (hv != null and i >= 1 and f(hv) > 0.0 and f(hist[i - 1]) <= 0.0) { bump("MACD金叉", fwd5); }
-    if (kv != null and dv != null and i >= 1 and f(kv) > f(dv) and f(k[i - 1]) <= f(dd[i - 1])) { bump("KDJ金叉", fwd5); }
-    if (wv != null and f(wv) < -80.0) { bump("威廉超卖", fwd5); }
-    if (ob != null and obm != null and f(ob) > f(obm)) { bump("OBV放量", fwd5); }
-    if (uv != null and c > f(uv)) { bump("破上轨", fwd5); }
-    if (lv != null and c < f(lv)) { bump("破下轨", fwd5); }
+    if (rv != null and cm.f(rv) < 30.0) { bump("RSI超卖", fwd5); }
+    if (rv != null and cm.f(rv) > 70.0) { bump("RSI超买", fwd5); }
+    if (hv != null and i >= 1 and cm.f(hv) > 0.0 and cm.f(hist[i - 1]) <= 0.0) { bump("MACD金叉", fwd5); }
+    if (kv != null and dv != null and i >= 1 and cm.f(kv) > cm.f(dv) and cm.f(k[i - 1]) <= cm.f(dd[i - 1])) { bump("KDJ金叉", fwd5); }
+    if (wv != null and cm.f(wv) < -80.0) { bump("威廉超卖", fwd5); }
+    if (ob != null and obm != null and cm.f(ob) > cm.f(obm)) { bump("OBV放量", fwd5); }
+    if (uv != null and c > cm.f(uv)) { bump("破上轨", fwd5); }
+    if (lv != null and c < cm.f(lv)) { bump("破下轨", fwd5); }
   }
 }
 
@@ -85,9 +74,9 @@ for (let name in keys(agg)) {
   let a = get(agg, name);
   push(out, {
     name: name, n: a.n,
-    win_rate: a.n > 0 ? r2(100.0 * a.win / a.n) : 0.0,
-    avg_fwd5: a.n > 0 ? r4(100.0 * a.sum / a.n) : 0.0,
-    best: r2(100.0 * a.best), worst: r2(100.0 * a.worst),
+    win_rate: a.n > 0 ? cm.r2(100.0 * a.win / a.n) : 0.0,
+    avg_fwd5: a.n > 0 ? cm.r4(100.0 * a.sum / a.n) : 0.0,
+    best: cm.r2(100.0 * a.best), worst: cm.r2(100.0 * a.worst),
   });
 }
 

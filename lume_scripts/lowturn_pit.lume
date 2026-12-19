@@ -7,8 +7,8 @@
 // 「当前 top300 固定池」的幸存者偏差。
 // 实现：lume sort() 单参数、同类标量、原位排序、无比较器，故选 top 集合用
 // sort 浮点数组 O(N log N) + str(值)→下标 map 回映射（金额极少精确并列）。
-func f(v) { return float(v); }
-func r4(v) { return round(v * 10000.0) / 10000.0; }
+
+import "common.lume" as cm;
 
 let d = env("DATA_DIR");
 let pit = json(read_file(str(d) + "/pit.json"));
@@ -36,7 +36,7 @@ for (let ci = 0; ci < len(all); ci = ci + 1) {
   if (len(close) < n or len(turn) < n) { continue; }
   let tp = []; let tacc = 0.0; push(tp, 0.0);
   for (let i = 0; i < n; i = i + 1) {
-    let tv = get(turn, i, null); tacc = tacc + (tv != null ? f(tv) : 0.0);
+    let tv = get(turn, i, null); tacc = tacc + (tv != null ? cm.f(tv) : 0.0);
     push(tp, tacc);
   }
   let turn20 = [];
@@ -58,8 +58,8 @@ for (let di = 20; di + rebal < n; di = di + rebal) {
   let amt_vals = []; let amt_to_idx = {};
   for (let i = 0; i < n_stock; i = i + 1) {
     let av = get(get(amountM, i), di, null);
-    if (av != null and f(av) > 0.0) {
-      let avf = f(av);
+    if (av != null and cm.f(av) > 0.0) {
+      let avf = cm.f(av);
       push(amt_vals, avf);
       put(amt_to_idx, str(avf), i);
     }
@@ -78,7 +78,7 @@ for (let di = 20; di + rebal < n; di = di + rebal) {
     let i = get(top300, j);
     let t2 = get(get(turn20M, i), di, null);
     if (t2 != null) {
-      let t2f = f(t2);
+      let t2f = cm.f(t2);
       push(t2_vals, t2f);
       put(t2_to_idx, str(t2f), i);
     }
@@ -97,8 +97,8 @@ for (let di = 20; di + rebal < n; di = di + rebal) {
     let i = get(top300, j);
     let c0 = get(get(closeM, i), di, null);
     let cH = get(get(closeM, i), di + rebal, null);
-    if (c0 != null and cH != null and f(c0) > 0.0 and f(cH) > 0.0) {
-      br = br + (f(cH) / f(c0) - 1.0); bcnt = bcnt + 1;
+    if (c0 != null and cH != null and cm.f(c0) > 0.0 and cm.f(cH) > 0.0) {
+      br = br + (cm.f(cH) / cm.f(c0) - 1.0); bcnt = bcnt + 1;
     }
   }
   if (bcnt > 0) { br = br / bcnt; }
@@ -106,8 +106,8 @@ for (let di = 20; di + rebal < n; di = di + rebal) {
     let i = get(sel, j);
     let c0 = get(get(closeM, i), di, null);
     let cH = get(get(closeM, i), di + rebal, null);
-    if (c0 != null and cH != null and f(c0) > 0.0 and f(cH) > 0.0) {
-      pr = pr + (f(cH) / f(c0) - 1.0);
+    if (c0 != null and cH != null and cm.f(c0) > 0.0 and cm.f(cH) > 0.0) {
+      pr = pr + (cm.f(cH) / cm.f(c0) - 1.0);
     }
   }
   pr = pr / top_n;
@@ -141,7 +141,7 @@ for (let di = 20; di + rebal < n; di = di + rebal) {
   if (nav0 > peak) { peak = nav0; }
   let dd = nav0 / peak - 1.0;
   if (dd < maxdd) { maxdd = dd; }
-  push(eq, { t: di, nav: r4(nav0), bench: r4(bench) });
+  push(eq, { t: di, nav: cm.r4(nav0), bench: cm.r4(bench) });
 }
 
 // 收益/回撤/胜率统一输出「百分数」（×100），与 walkforward.lume 的
@@ -152,11 +152,11 @@ print(json({
   universe: n_stock,
   top_n: top_n, rebal: rebal, cost_bps: cost_bps,
   n_days: n_periods,
-  total_ret: r4((nav0 - 1.0) * 100.0),
-  total_ret_c1: r4((nav1 - 1.0) * 100.0),
-  total_ret_c2: r4((nav2 - 1.0) * 100.0),
-  bench_ret: r4((bench - 1.0) * 100.0),
-  max_dd: r4(maxdd * 100.0),
-  win_rate: n_periods > 0 ? r4(wins / n_periods * 100.0) : 0.0,
+  total_ret: cm.r4((nav0 - 1.0) * 100.0),
+  total_ret_c1: cm.r4((nav1 - 1.0) * 100.0),
+  total_ret_c2: cm.r4((nav2 - 1.0) * 100.0),
+  bench_ret: cm.r4((bench - 1.0) * 100.0),
+  max_dd: cm.r4(maxdd * 100.0),
+  win_rate: n_periods > 0 ? cm.r4(wins / n_periods * 100.0) : 0.0,
   eq: eq,
 }));
