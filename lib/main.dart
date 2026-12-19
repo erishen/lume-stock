@@ -138,6 +138,9 @@ class _LoadableState<T> extends State<_Loadable<T>> {
     });
     try {
       final d = await widget.load();
+      // 加载可能耗时数十秒（lume 现算），期间用户切页会让本 widget 被 dispose；
+      // 此时再 setState 会抛 "setState() called after dispose()"。
+      if (!mounted) return;
       if (d == null) {
         setState(() {
           _error = 'lume-core 不可用：未找到可执行文件';
@@ -150,6 +153,7 @@ class _LoadableState<T> extends State<_Loadable<T>> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = '$e';
         _loading = false;
@@ -219,6 +223,7 @@ class _ScanTabState extends State<ScanTab> {
       final stocks = widget.loader != null
           ? await widget.loader!()
           : await LumeEngine.loadUniverse();
+      if (!mounted) return;
       if (stocks == null) {
         setState(() {
           _error = 'lume-core 不可用：未找到可执行文件';
@@ -237,6 +242,7 @@ class _ScanTabState extends State<ScanTab> {
         _loading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = '$e';
         _loading = false;
@@ -629,6 +635,7 @@ class _CompareTabState extends State<CompareTab> {
 
   Future<void> _loadPool() async {
     final stocks = await LumeEngine.loadUniverse();
+    if (!mounted) return;
     if (stocks == null || stocks.isEmpty) return;
     setState(() {
       _pool = stocks;
@@ -647,11 +654,13 @@ class _CompareTabState extends State<CompareTab> {
     });
     try {
       final d = await LumeEngine.loadCompare(picked);
+      if (!mounted) return;
       setState(() {
         _data = d;
         _loading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = '$e';
         _loading = false;
@@ -1783,6 +1792,7 @@ class _StockScreenState extends State<StockScreen> {
       final d = widget.loader != null
           ? await widget.loader!(widget.code)
           : await LumeEngine.loadStock(widget.code);
+      if (!mounted) return;
       if (d == null) {
         setState(() {
           _error = 'lume-core 不可用';
@@ -1795,6 +1805,7 @@ class _StockScreenState extends State<StockScreen> {
         _loading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = '$e';
         _loading = false;

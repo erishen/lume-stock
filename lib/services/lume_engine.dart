@@ -111,26 +111,38 @@ class LumeEngine {
     return f;
   }
 
+  /// 数据布局版本：`make data` / `make data-pit` 的产物结构变化时手动 +1。
+  static const _dataSchemaVersion = '1';
+  static const _dataFiles = ['index.json', 'ohlcv.json', 'pit.json'];
+
   static Future<String?> _ensureDataDir() async {
     try {
       final support = await getApplicationSupportDirectory();
       final dataDir = Directory('${support.path}/data');
       await dataDir.create(recursive: true);
-      for (final f in const ['index.json', 'ohlcv.json', 'pit.json']) {
+
+      // 快路径：marker 与磁盘一致就完全不碰 assets。旧实现每次冷启动都要
+      // rootBundle.load 三个文件共 18MB，再对 13MB 的 pit.json 做一次同步
+      // readAsBytesSync + 逐字节哈希——纯白算，而且会阻塞 UI 线程。
+      final marker = File('${dataDir.path}/.bundle.json');
+      if (await _bundleMatches(marker, dataDir)) return dataDir.path;
+
+      final sizes = <String, int>{};
+      for (final f in _dataFiles) {
         final asset = await rootBundle.load('assets/data/$f');
         final bytes = asset.buffer.asUint8List(
           asset.offsetInBytes,
           asset.lengthInBytes,
         );
-        final target = File('${dataDir.path}/$f');
-        if (target.existsSync() &&
-            _hashBytes(target.readAsBytesSync()) == _hashBytes(bytes)) {
-          continue;
-        }
+        sizes[f] = bytes.length;
         final tmp = File('${dataDir.path}/$f.tmp');
         await tmp.writeAsBytes(bytes, flush: false);
-        await tmp.rename(target.path);
+        await tmp.rename('${dataDir.path}/$f');
       }
+      await marker.writeAsString(
+        jsonEncode({'schema': _dataSchemaVersion, 'sizes': sizes}),
+        flush: false,
+      );
       return dataDir.path;
     } catch (_) {
       final local = Directory('assets/data');
@@ -138,14 +150,26 @@ class LumeEngine {
     }
   }
 
-  /// FNV-1a 32-bit（内容校验，无需 crypto 依赖）。
-  static int _hashBytes(Uint8List b) {
-    var h = 0x811C9DC5;
-    for (final byte in b) {
-      h ^= byte;
-      h = (h * 0x01000193) & 0xFFFFFFFF;
+  /// marker 存在、schema 一致、三个文件都在且字节数对得上，才允许跳过解包。
+  /// 用大小而非内容哈希：数据由 `make data` 生成，内容变了字节数基本必然变；
+  /// 万一没变，改 `_dataSchemaVersion` 强制刷新。
+  static Future<bool> _bundleMatches(File marker, Directory dataDir) async {
+    try {
+      if (!marker.existsSync()) return false;
+      final raw = jsonDecode(await marker.readAsString());
+      if (raw is! Map || raw['schema'] != _dataSchemaVersion) return false;
+      final sizes = raw['sizes'];
+      if (sizes is! Map) return false;
+      for (final f in _dataFiles) {
+        final expect = sizes[f];
+        final target = File('${dataDir.path}/$f');
+        if (expect is! int || !target.existsSync()) return false;
+        if (await target.length() != expect) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
     }
-    return h;
   }
 
   /// 运行 lume 脚本并解析最后一行 JSON。
