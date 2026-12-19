@@ -195,4 +195,51 @@ void main() {
     expect(find.byType(MultiSeriesChart), findsOneWidget);
     expect(find.textContaining('四川长虹'), findsWidgets);
   });
+
+  // ── 错误态：loader 抛异常时应渲染 ErrorBox + 重试按钮，而不是白屏 ──
+
+  testWidgets('SectorTab：loader 抛异常 → ErrorBox + 重试', (tester) async {
+    await tester.pumpWidget(
+      _host(SectorTab(loader: () async => throw Exception('板块加载失败'))),
+    );
+    await tester.pump();
+    expect(find.textContaining('板块加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('TrackTab：loader 抛异常 → ErrorBox + 重试', (tester) async {
+    await tester.pumpWidget(
+      _host(TrackTab(loader: () async => throw Exception('追踪加载失败'))),
+    );
+    await tester.pump();
+    expect(find.textContaining('追踪加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('StrategyTab：loader 抛异常 → ErrorBox + 重试', (tester) async {
+    await tester.pumpWidget(
+      _host(StrategyTab(loader: () async => throw Exception('策略加载失败'))),
+    );
+    await tester.pump();
+    expect(find.textContaining('策略加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('PitTab：loader 抛异常 → ErrorBox + 重试', (tester) async {
+    await tester.pumpWidget(
+      _host(PitTab(loader: () async => throw Exception('PIT 加载失败'))),
+    );
+    await tester.pump();
+    expect(find.textContaining('PIT 加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('CompareTab：poolLoader 抛异常 → ErrorBox + 重试', (tester) async {
+    await tester.pumpWidget(
+      _host(CompareTab(poolLoader: () async => throw Exception('股票池加载失败'))),
+    );
+    await tester.pump();
+    expect(find.textContaining('股票池加载失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+  });
 }
