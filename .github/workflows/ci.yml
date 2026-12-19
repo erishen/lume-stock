@@ -1,0 +1,70 @@
+name: CI
+
+# 把本机 `make check` 的门禁搬到干净的 Linux 环境：
+#   格式 → 静态分析 → 单元/Widget 测试 → lume 脚本语法检查。
+# 不含：`make build`（macOS 产物）、`make build-apk`（要交叉编译 lume-core + Android SDK）、
+#       `make engine-*`（需要 18MB 行情数据，数据已按版权原因不入库）。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 最小权限：只读代码，不写回仓库，不需要任何 secrets。
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 与本机开发一致的 lume-core 版本（README 记录 v0.15.0）。
+  LUME_VERSION: v0.15.0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # pubspec 的 sdk 约束是 ^3.14.0，钉到对应的 Flutter 版本避免工具链漂移。
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Format check
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      # lume-check 缺二进制时会「宽松跳过」，那样 CI 等于没检查脚本，
+      # 所以显式从 Release 装官方静态二进制（与本机同版本）。
+      - name: Install lume-core
+        run: |
+          set -eu
+          ASSET="lume-linux-x64"
+          BASE="https://github.com/erishen/lume/releases/download/${LUME_VERSION}"
+          mkdir -p "$RUNNER_TEMP/lume"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lume/$ASSET.tar.gz" "$BASE/$ASSET.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lume/$ASSET.sha256" "$BASE/$ASSET.sha256"
+          cd "$RUNNER_TEMP/lume" && sha256sum -c "$ASSET.sha256"
+          tar -xzf "$ASSET.tar.gz"
+          sudo install -m755 "$ASSET/bin/lume" /usr/local/bin/lume
+          lume --version
+
+      - name: lume script check
+        run: make lume-check LUME_CORE=/usr/local/bin/lume
