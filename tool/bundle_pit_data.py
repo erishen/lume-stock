@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-# 项目根（private-workspace）：tool/ -> lume_stock -> flutter -> work -> root。
+# 工作区根：tool/ -> lume_stock -> flutter -> work -> root。
 ROOT = Path(__file__).resolve().parents[4]
 HISTORY_DB = ROOT / "quant/stock-algo-lume/research/data/history/stock_klines.db"
 SNAPSHOT_DB = (
