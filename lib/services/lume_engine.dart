@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'bundle_verifier.dart';
 import 'data_models.dart';
 
 /// lume-core（C11 单二进制解释器，自研语言）的进程级集成层。
@@ -67,6 +68,60 @@ class LumeEngine {
     return null;
   }
 
+  /// 打包清单端侧验签（A 层：构建机签名，端侧带外公钥验签）。
+  ///
+  /// 在调用 lume-core 之前强制校验：清单签名必须由 pin 的公钥验证通过，且每个
+  /// `lume_scripts/*.lume` / `assets/data/*.json` 的 sha256 与清单一致；任何缺失、
+  /// 篡改或夹带未列文件都拒绝运行（fail closed）。失败抛 [LumeException]。
+  /// 单飞：启动时多个页签并发调用共享同一次校验。
+  static Future<void>? _bundleFuture;
+  static Future<void> ensureBundleVerified() {
+    final f = _bundleFuture ??= _verifyBundle();
+    f.then(
+      (_) {},
+      onError: (_) {
+        _bundleFuture = null; // 失败允许重试
+      },
+    );
+    return f;
+  }
+
+  static Future<void> _verifyBundle() async {
+    final Uint8List manifestBytes;
+    final Uint8List sigBytes;
+    try {
+      final m = await rootBundle.load(BundleVerifier.manifestAsset);
+      manifestBytes = m.buffer.asUint8List(m.offsetInBytes, m.lengthInBytes);
+      // 签名资产是 base64 文本（64 字节 Ed25519 签名），需解码后再验签
+      final s = await rootBundle.load(BundleVerifier.signatureAsset);
+      final sRaw = s.buffer.asUint8List(s.offsetInBytes, s.lengthInBytes);
+      sigBytes = Uint8List.fromList(base64Decode(utf8.decode(sRaw).trim()));
+    } catch (e) {
+      throw LumeException('打包清单/签名缺失，拒绝运行 lume-core', '$e');
+    }
+    final manifest = jsonDecode(utf8.decode(manifestBytes)) as Map;
+    final files = <String, List<int>>{};
+    for (final raw in (manifest['files'] as List? ?? const [])) {
+      if (raw is! Map) continue;
+      final path = raw['path'];
+      if (path is! String) continue;
+      try {
+        final d = await rootBundle.load(path);
+        files[path] = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
+      } catch (_) {
+        // 缺失的文件交给验证器统一报 missing
+      }
+    }
+    final r = await BundleVerifier.verify(
+      manifestBytes: manifestBytes,
+      signatureBytes: sigBytes,
+      files: files,
+    );
+    if (!r.ok) {
+      throw LumeException('打包清单验签失败，拒绝运行 lume-core', r.reason);
+    }
+  }
+
   /// 把 lume_scripts assets 复制到应用可读写路径（二进制无法读包内 asset 路径）。
   /// 复制每次执行都刷新，保证脚本与包内版本一致。
   /// 无插件环境（flutter test）回退到项目根的 lume_scripts/。
@@ -83,6 +138,7 @@ class LumeEngine {
   }
 
   static Future<String?> _ensureScripts() async {
+    await ensureBundleVerified(); // 验签失败直接抛出，不进入本地回退
     try {
       final support = await getApplicationSupportDirectory();
       final dir = Directory('${support.path}/lume_scripts');
@@ -118,6 +174,7 @@ class LumeEngine {
   static const _dataFiles = ['index.json', 'ohlcv.json', 'pit.json'];
 
   static Future<String?> _ensureDataDir() async {
+    await ensureBundleVerified(); // 验签失败直接抛出，不进入本地回退
     try {
       final support = await getApplicationSupportDirectory();
       final dataDir = Directory('${support.path}/data');

@@ -79,3 +79,8 @@ jobs:
           for s in lume_scripts/*.lume; do
             /usr/local/bin/lume-core --check "$s"
           done
+
+      # 打包清单签名校验：CI 无行情数据（assets/data/*.json 不入库），只验
+      # manifest 的 Ed25519 签名（pin 公钥在 lib/services/bundle_verifier.dart）。
+      - name: bundle manifest signature check
+        run: dart run tool/sign_bundle.dart verify --signature-only

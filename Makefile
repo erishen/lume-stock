@@ -87,6 +87,22 @@ doctor: ## 检查 Flutter 环境
 outdated: ## 查看依赖可升级项
 	$(FLUTTER) pub outdated
 
+bundle-keygen: ## 生成打包签名密钥（私钥写 ~/.lume-stock/，不入库；公钥 pin 到 bundle_verifier.dart）
+	$(DART) run tool/sign_bundle.dart keygen
+
+bundle-sign: ## 用签名私钥签 lume_scripts + assets/data 清单（assets/bundle-manifest.{json,sig}）
+	$(DART) run tool/sign_bundle.dart sign
+
+bundle-verify: ## 端侧同款验签：清单签名 + 每个打包文件 sha256（需先 make data）
+	$(DART) run tool/sign_bundle.dart verify
+
+bundle-sign-dev: ## 本地开发：生成开发密钥并重签清单（pin 用 --dart-define=LUME_BUNDLE_PUBKEY 覆盖）
+	@mkdir -p build
+	@$(DART) run tool/sign_bundle.dart keygen --key build/dev-bundle.key --key-id dev-local | tee build/dev-bundle.txt | grep -A1 "public key"
+	@$(DART) run tool/sign_bundle.dart sign --key build/dev-bundle.key
+	@echo ""
+	@echo "Run with: flutter run --dart-define=LUME_BUNDLE_PUBKEY=$$(grep -o '[A-Za-z0-9+/=]\\{43\\}=\\{0,2\\}' build/dev-bundle.txt | tail -1)"
+
 check: format-check analyze test lume-check ## 提交前检查：格式 + 分析 + 全量测试 + lume 脚本
 
 ci: check ## CI 入口，等价于 check

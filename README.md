@@ -215,6 +215,59 @@ release 默认按 ABI 拆分（`--split-per-abi`）：
 - 数据复制用「内容 hash 判新 + 临时文件 rename 原子写」（中断不留半截文件）。
 - 无插件环境（flutter test）回退到项目根 `assets/data/` 与 `lume_scripts/`。
 
+## 打包清单签名（A 层：构建机签名，端侧验签）
+
+`lume_scripts/*.lume` 与 `assets/data/*.json` 一起随包分发，若被替换，App 会在用户设备上
+执行未签脚本。A 层把「**构建机私钥签名 → 设备端带外公钥验签**」接进启动路径：
+
+```
+[构建/签名机]  ~/.lume-stock/bundle-signing.key（Ed25519 私钥，chmod 600，不入库）
+  dart run tool/sign_bundle.dart sign
+    → assets/bundle-manifest.json   { schema, generated_at, key_id, files:[{path,sha256,bytes}] }
+    → assets/bundle-manifest.sig    Ed25519 签名（覆盖 manifest 原始字节，base64）
+                    │ 随 APK/产物分发
+                    ▼
+[设备端]  lib/services/bundle_verifier.dart
+  pinnedPublicKeyB64（公钥 pin 在源码里）
+  LumeEngine.ensureBundleVerified()   ← 调用 lume-core 之前强制校验（fail closed）
+    · 验签：manifest 原始字节 + sig 必须由 pin 公钥验证通过
+    · 逐文件：lume_scripts/*.lume、assets/data/*.json 的 sha256 + 字节数与清单一致
+    · 额外文件（未列入清单）一律拒绝；缺文件/尺寸不符/摘要不符均拒绝
+```
+
+常用命令（项目根）：
+
+```bash
+make bundle-keygen          # 生成签名私钥（写 ~/.lume-stock/，打印需 pin 的公钥）
+make bundle-sign            # 签 lume_scripts + assets/data → assets/bundle-manifest.{json,sig}
+make bundle-verify          # 本地完整验签（需先 make data）
+dart run tool/sign_bundle.dart verify --signature-only   # CI 用：只验 manifest 签名
+```
+
+集成点：`LumeEngine._ensureScripts()` / `_ensureDataDir()` 在拷贝资产前先调用
+`ensureBundleVerified()`，失败抛 `LumeException`（UI 走 ErrorBox），**不会回退到本地目录**。
+CI 的 `bundle manifest signature check` 步骤在无行情数据的环境下校验 manifest 签名本身。
+
+**数据重新生成后要重签**：`assets/data/*.json` 不入库，克隆后 `make data` / `make data-pit`
+产出的字节与已提交清单不一致 → 端侧会 fail-closed 拒绝运行。两种处理：
+
+```bash
+make bundle-sign            # 有发布私钥（~/.lume-stock/bundle-signing.key）时：重签并提交清单/签名
+make bundle-sign-dev        # 无发布私钥时：生成 build/dev-bundle.key 本地开发密钥并重签，
+                            # 按提示用 flutter run --dart-define=LUME_BUNDLE_PUBKEY=<开发公钥>
+                            # 覆盖验签公钥（不改发布的 pin，也不提交开发密钥）
+```
+
+**诚实口径（边界）**：
+
+- 这是**同设备供应链 tamper-evident**：能检测「构建后资产被替换 / 夹带未签脚本 / 清单被改写」，
+  因为签名必须由 pin 公钥验证通过；但**公钥与验签代码随 APK 分发**，重打包 APK 可替换公钥
+  与验签逻辑 → **不是 tamper-proof**。
+- **不构成跨物理机器信任根分离**：执行（lume-core）、验签、公钥都在同一台设备、同一信任域；
+  真正的跨物理机器信任根分离需要把私钥与验证侧放到另一台物理机（见
+  `lume-verified-agent` 的 `make demo-cross-machine`）。
+- 公钥轮换需随 App 发版更新 `pinnedPublicKeyB64`；签名私钥丢失/轮换的流程与密钥保管不在本仓库内。
+
 ## 已知限制
 
 - **iOS 未接入**：iOS 禁止执行随包外部二进制（无 `exec`、需签名），lume-core 不能以
@@ -242,7 +295,10 @@ lume_stock/
 │   ├── backtest.lume            # 单信号事件研究回测（CAR）
 │   ├── strategy.lume            # GBDT 时间分割样本外回测
 │   └── walkforward.lume         # GBDT walk_forward + 组合约束/成本/中性化
+├── assets/bundle-manifest.json  # 打包清单（签名机生成，files:[{path,sha256,bytes}]）
+├── assets/bundle-manifest.sig   # 清单 Ed25519 签名（端侧带外公钥验签）
 ├── tool/
+│   ├── sign_bundle.dart         # 构建期签名 / 校验打包清单（keygen|sign|verify）
 │   ├── bundle_stock_data.py     # stock-analyzer 库 → assets/data 抽取
 │   └── build_lume_android.sh    # 交叉编译 lume-core → jniLibs（3 ABI）
 ├── lib/

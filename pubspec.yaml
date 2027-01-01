@@ -16,6 +16,8 @@ dependencies:
   # 应用私有目录（存放 lume-core 脚本与数据文件的可读写副本）。
   path_provider: ^2.1.5
   cupertino_icons: ^1.0.8
+  cryptography: ^2.9.0
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:
@@ -29,3 +31,6 @@ flutter:
   assets:
     - lume_scripts/
     - assets/data/
+    # 打包清单 + 构建机 Ed25519 签名（端侧验签，见 lib/services/bundle_verifier.dart）
+    - assets/bundle-manifest.json
+    - assets/bundle-manifest.sig
