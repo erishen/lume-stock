@@ -36,11 +36,13 @@ class BundleVerifier {
   static String get effectivePublicKeyB64 =>
       _devPub.isNotEmpty ? _devPub : pinnedPublicKeyB64;
 
-  /// APK 签名证书 SHA-256 pin（64 位小写 hex；`make cert-pin` 生成）。
-  /// 留空表示未启用（release 仍用 debug 签名时无法固定）——此时跳过证书检查；
-  /// 配置后 `LumeEngine.ensureBundleVerified()` 在 Android 上比对 APK 实际签名证书，
-  /// 不一致即拒绝运行（检测重打包）。
-  static const String pinnedApkCertSha256 = '';
+  /// APK 签名证书 SHA-256 pin（64 位小写 hex；`make cert-pin-release` 生成）。
+  /// 由 release keystore（仓库外 `~/.lume-stock/release.keystore`）决定；
+  /// 仅 **release 构建**（`kReleaseMode`）在 Android 上比对 APK 实际签名证书，
+  /// 不一致即拒绝运行（检测重打包）；debug/profile 构建跳过（使用 debug 证书）。
+  /// 留空表示未启用。
+  static const String pinnedApkCertSha256 =
+      '71b672242df8902b0117b365159d7b7764d91b13e369406fa95de5d0a7667560';
 
   /// 本地开发/CI 可用 `--dart-define=LUME_APK_CERT_SHA256=<hex>` 覆盖证书 pin。
   static const String _devCert = String.fromEnvironment('LUME_APK_CERT_SHA256');

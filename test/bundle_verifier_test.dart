@@ -312,6 +312,16 @@ void main() {
     expect(r.enforced, isTrue);
   });
 
+  test('发布 APK 证书 pin 已配置（64 位小写 hex）', () {
+    final pin = BundleVerifier.pinnedApkCertSha256;
+    expect(pin, isNotEmpty);
+    expect(RegExp(r'^[0-9a-f]{64}$').hasMatch(pin), isTrue);
+    // 配置了 pin → verifyApkCert 处于 enforced 状态
+    final r = BundleVerifier.verifyApkCert(actualSha256: pin);
+    expect(r.ok, isTrue);
+    expect(r.enforced, isTrue);
+  });
+
   test('sha256Hex 与 known vector 一致', () {
     expect(
       sha256Hex(utf8.encode('abc')),

@@ -101,6 +101,14 @@ cert-pin: ## 打印 APK 签名证书 SHA-256（debug keystore；用于 pinnedApk
 		-storepass "$${STOREPASS:-android}" -alias "$${KEY_ALIAS:-androiddebugkey}" 2>/dev/null \
 		| awk '/SHA256:/{gsub(":",""); print tolower($$2); exit}'
 
+verify-apk: ## 校验 release APK：签名证书 = pin + 包内脚本/数据/原生引擎与签名清单一致
+	python3 tool/verify_apk.py build/app/outputs/flutter-apk/app-release.apk
+
+cert-pin-release: ## 打印 release keystore 的证书 SHA-256（读 ~/.lume-stock/release.keystore.properties）
+	@set -a; . "$${LUME_KEYSTORE_PROPS:-$$HOME/.lume-stock/release.keystore.properties}"; set +a; \
+	keytool -list -v -keystore "$$storeFile" -storepass "$$storePassword" -alias "$$keyAlias" 2>/dev/null \
+		| awk '/SHA256:/{gsub(":",""); print tolower($$2); exit}'
+
 bundle-sign-dev: ## 本地开发：生成开发密钥并重签清单（pin 用 --dart-define=LUME_BUNDLE_PUBKEY 覆盖）
 	@mkdir -p build
 	@$(DART) run tool/sign_bundle.dart keygen --key build/dev-bundle.key --key-id dev-local | tee build/dev-bundle.txt | grep -A1 "public key"

@@ -268,9 +268,16 @@ make bundle-sign-dev        # 无发布私钥时：生成 build/dev-bundle.key �
   不一致/缺失/ABI 不在清单 → 拒绝执行（fail closed）。`jniLibs` 不入库，CI 仍只验清单签名。
 - **APK 签名证书 pin**：`MainActivity` 新增 `signingCertSha256`（PackageManager 取 APK 签名证书
   SHA-256，API 28+ 用 `signingInfo`，更低版本用 `signatures`）；`LumeEngine.ensureBundleVerified()`
-  在 Android 上比对 `BundleVerifier.pinnedApkCertSha256`（或 `--dart-define=LUME_APK_CERT_SHA256`），
-  不一致即拒绝（检测重打包）。`make cert-pin` 打印 debug keystore 的证书哈希。
-  **当前 pin 为空 → 该检查未启用**（release 仍用 debug 签名，证书不固定）；填入发布证书哈希后才生效。
+  在 **release 构建**（`kReleaseMode`）的 Android 上比对 `BundleVerifier.pinnedApkCertSha256`
+  （或 `--dart-define=LUME_APK_CERT_SHA256`），不一致即拒绝（检测重打包）；debug/profile
+  构建用 debug 证书，跳过该比对。
+- **Release 签名**：`android/app/build.gradle.kts` 读取仓库外
+  `~/.lume-stock/release.keystore.properties`（`chmod 600`，含 keystore 路径/口令，**不入库**；
+  `LUME_KEYSTORE_PROPS` 可覆盖路径），存在即用于 `release` 构建，否则回退 debug 签名。
+  `make cert-pin-release` 打印 release 证书 SHA-256（= `pinnedApkCertSha256`，已填入）。
+- **APK 制品校验**：`make verify-apk`（`tool/verify_apk.py`）拆开 `app-release.apk`，核对签名证书
+  与 pin 一致、包内 `lume_scripts/*.lume` / `assets/data/*.json` / `lib/<abi>/liblume.so`
+  与签名清单逐项 sha256 一致——构建期同款检查。
 
 **诚实口径（边界）**：
 

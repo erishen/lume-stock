@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -132,10 +133,11 @@ class LumeEngine {
     await _verifyApkCert();
   }
 
-  /// APK 签名证书 pin（Android）：重打包 APK 会被替换签名证书 → 拒绝运行。
-  /// pin 未配置时跳过（`BundleVerifier.pinnedApkCertSha256` 为空），非 Android 跳过。
+  /// APK 签名证书 pin（Android，仅 release 构建）：重打包 APK 会被替换签名证书
+  /// → 拒绝运行。pin 未配置或非 release（debug/profile 用 debug 证书）时跳过。
   static Future<void> _verifyApkCert() async {
     if (!Platform.isAndroid) return;
+    if (!kReleaseMode) return; // debug/profile 用 debug 证书，不比对发布证书 pin
     final pin = BundleVerifier.effectiveApkCertSha256.trim();
     if (pin.isEmpty) return;
     String? actual;
