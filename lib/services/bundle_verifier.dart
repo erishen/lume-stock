@@ -36,6 +36,47 @@ class BundleVerifier {
   static String get effectivePublicKeyB64 =>
       _devPub.isNotEmpty ? _devPub : pinnedPublicKeyB64;
 
+  /// APK 签名证书 SHA-256 pin（64 位小写 hex；`make cert-pin` 生成）。
+  /// 留空表示未启用（release 仍用 debug 签名时无法固定）——此时跳过证书检查；
+  /// 配置后 `LumeEngine.ensureBundleVerified()` 在 Android 上比对 APK 实际签名证书，
+  /// 不一致即拒绝运行（检测重打包）。
+  static const String pinnedApkCertSha256 = '';
+
+  /// 本地开发/CI 可用 `--dart-define=LUME_APK_CERT_SHA256=<hex>` 覆盖证书 pin。
+  static const String _devCert = String.fromEnvironment('LUME_APK_CERT_SHA256');
+
+  static String get effectiveApkCertSha256 =>
+      _devCert.isNotEmpty ? _devCert : pinnedApkCertSha256;
+
+  /// 比较 APK 实际签名证书 SHA-256 与 pin。
+  /// [pinned] 为空 → `ok=true, enforced=false`（未启用，不是通过）。
+  /// [actual] 为空而 pin 非空 → 拒绝（无法确认签名证书）。
+  static ApkCertResult verifyApkCert({
+    required String? actualSha256,
+    String? pinnedSha256,
+  }) {
+    final pin = (pinnedSha256 ?? effectiveApkCertSha256).trim().toLowerCase();
+    if (pin.isEmpty) {
+      return ApkCertResult._(ok: true, enforced: false, reason: 'not pinned');
+    }
+    final actual = (actualSha256 ?? '').trim().toLowerCase();
+    if (actual.isEmpty) {
+      return ApkCertResult._(
+        ok: false,
+        enforced: true,
+        reason: 'APK signing certificate unavailable',
+      );
+    }
+    if (actual != pin) {
+      return ApkCertResult._(
+        ok: false,
+        enforced: true,
+        reason: 'APK signing cert mismatch (pinned $pin, actual $actual)',
+      );
+    }
+    return ApkCertResult._(ok: true, enforced: true, reason: '');
+  }
+
   /// 校验 `manifestBytes` 的签名，并逐文件核对 `files` 的 sha256 与字节数。
   ///
   /// [files] 的键是 bundle 内路径（`lume_scripts/xxx.lume`、`assets/data/xxx.json`）。
@@ -137,6 +178,115 @@ class BundleVerifier {
       return null;
     }
   }
+
+  /// 校验 manifest 的 Ed25519 签名（覆盖 manifest 原始字节）。
+  static Future<bool> verifyManifestSignature({
+    required List<int> manifestBytes,
+    required List<int> signatureBytes,
+    String? publicKeyB64,
+  }) async {
+    final pub = _parsePublicKey(publicKeyB64 ?? effectivePublicKeyB64);
+    if (pub == null) return false;
+    return Ed25519().verify(
+      manifestBytes,
+      signature: Signature(
+        List<int>.from(signatureBytes),
+        publicKey: SimplePublicKey(pub, type: KeyPairType.ed25519),
+      ),
+    );
+  }
+
+  /// 校验**原生引擎** `liblume.so`：manifest 的 `native[]` 中必须有一条 abi 匹配
+  /// 且 sha256/字节数一致。用于 Android：`liblume.so` 从 nativeLibraryDir 执行前
+  /// 必须通过校验（它与 lume_scripts / 数据同样受构建机签名保护）。
+  ///
+  /// 失败返回 `ok=false` + 可读 [reason]，不抛异常。
+  static Future<BundleVerificationResult> verifyNative({
+    required List<int> manifestBytes,
+    required List<int> signatureBytes,
+    required String abi,
+    required List<int> bytes,
+    String? publicKeyB64,
+  }) async {
+    try {
+      final manifest = jsonDecode(utf8.decode(manifestBytes));
+      if (manifest is! Map) {
+        return BundleVerificationResult.fail('manifest is not a JSON object');
+      }
+      if (manifest['schema'] != schema) {
+        return BundleVerificationResult.fail(
+          'unsupported manifest schema: ${manifest['schema']}',
+        );
+      }
+      final keyId = manifest['key_id'];
+      if (keyId is! String || keyId.isEmpty) {
+        return BundleVerificationResult.fail('manifest missing key_id');
+      }
+      final sigOk = await verifyManifestSignature(
+        manifestBytes: manifestBytes,
+        signatureBytes: signatureBytes,
+        publicKeyB64: publicKeyB64,
+      );
+      if (!sigOk) {
+        return BundleVerificationResult.fail(
+          'manifest signature INVALID for pinned key',
+        );
+      }
+      final native = manifest['native'];
+      if (native is! List || native.isEmpty) {
+        return BundleVerificationResult.fail(
+          'manifest has no native engine entry',
+        );
+      }
+      Map? entry;
+      for (final raw in native) {
+        if (raw is Map && raw['abi'] == abi) {
+          entry = raw;
+          break;
+        }
+      }
+      if (entry == null) {
+        return BundleVerificationResult.fail(
+          'native engine for ABI "$abi" is not in the signed manifest',
+        );
+      }
+      final sha = entry['sha256'];
+      final size = entry['bytes'];
+      if (sha is! String || size is! int) {
+        return BundleVerificationResult.fail('malformed native manifest entry');
+      }
+      if (bytes.length != size) {
+        return BundleVerificationResult.fail(
+          'size mismatch for native/$abi/liblume.so '
+          '(expected $size, got ${bytes.length})',
+        );
+      }
+      final actual = sha256Hex(bytes);
+      if (actual != sha) {
+        return BundleVerificationResult.fail(
+          'sha256 mismatch for native/$abi/liblume.so '
+          '(expected $sha, got $actual)',
+        );
+      }
+      return BundleVerificationResult.ok(keyId: keyId, filesChecked: 1);
+    } catch (e) {
+      return BundleVerificationResult.fail('native verification error: $e');
+    }
+  }
+}
+
+/// APK 签名证书 pin 比对结果。
+class ApkCertResult {
+  ApkCertResult._({
+    required this.ok,
+    required this.enforced,
+    required this.reason,
+  });
+  final bool ok;
+
+  /// pin 是否启用（未配置 pin 时 `ok=true` 但 `enforced=false`）。
+  final bool enforced;
+  final String reason;
 }
 
 class BundleVerificationResult {

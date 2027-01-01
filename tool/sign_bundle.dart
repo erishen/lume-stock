@@ -34,7 +34,29 @@ String _defaultKeyPath() {
   return '$home/.lume-stock/bundle-signing.key';
 }
 
-/// 需要签名的 bundle 文件：lume_scripts/*.lume + assets/data/*.json。
+// 需要签名的原生引擎：android/app/src/main/jniLibs/<abi>/liblume.so（不入库）。
+// 返回 abi → 相对路径（按 abi 排序）。
+Map<String, String> _nativeFiles(String root) {
+  final out = <String, String>{};
+  final dir = Directory('$root/android/app/src/main/jniLibs');
+  if (!dir.existsSync()) return out;
+  final abis = <String>[];
+  for (final e in dir.listSync()) {
+    if (e is Directory) {
+      final so = File('${e.path}/liblume.so');
+      if (so.existsSync()) {
+        abis.add(e.uri.pathSegments.where((s) => s.isNotEmpty).last);
+      }
+    }
+  }
+  abis.sort();
+  for (final abi in abis) {
+    out[abi] = 'android/app/src/main/jniLibs/$abi/liblume.so';
+  }
+  return out;
+}
+
+// 需要签名的 bundle 文件：lume_scripts/*.lume + assets/data/*.json。
 List<String> _bundleFiles(String root) {
   final paths = <String>[];
   final scripts = Directory('$root/lume_scripts');
@@ -111,17 +133,34 @@ Future<int> _sign(List<String> argv) async {
     final bytes = File('$root/$p').readAsBytesSync();
     entries.add({'path': p, 'sha256': sha256Hex(bytes), 'bytes': bytes.length});
   }
+  final nativeEntries = <Map<String, Object?>>[];
+  final native = _nativeFiles(root);
+  for (final e in native.entries) {
+    final bytes = File('$root/${e.value}').readAsBytesSync();
+    nativeEntries.add({
+      'abi': e.key,
+      'path': e.value,
+      'sha256': sha256Hex(bytes),
+      'bytes': bytes.length,
+    });
+  }
   final manifest = {
     'schema': BundleVerifier.schema,
     'generated_at': DateTime.now().toUtc().toIso8601String(),
     'key_id': keyId,
     'files': entries,
+    'native': nativeEntries,
   };
   final manifestBytes = utf8.encode(jsonEncode(manifest));
   final sig = await ed25519Sign(manifestBytes, seed);
   File('$root/$_manifestRel').writeAsBytesSync(manifestBytes);
   File('$root/$_sigRel').writeAsStringSync(base64Encode(sig));
   stdout.writeln('signed ${entries.length} bundle files with $keyId');
+  if (nativeEntries.isNotEmpty) {
+    stdout.writeln(
+      '  native engines: ${nativeEntries.map((e) => e['abi']).join(', ')}',
+    );
+  }
   stdout.writeln('  $_manifestRel (${manifestBytes.length} bytes)');
   stdout.writeln('  $_sigRel (ed25519, 64 bytes base64)');
   stdout.writeln('  public key: $pubB64');
@@ -173,14 +212,38 @@ Future<int> _verify(List<String> argv) async {
     files: files,
     publicKeyB64: pub,
   );
-  if (r.ok) {
-    stdout.writeln(
-      'BUNDLE VERIFIED — ${r.filesChecked} files, key_id=${r.keyId} (ed25519 against pinned public key)',
-    );
-    return 0;
+  if (!r.ok) {
+    stderr.writeln('BUNDLE VERIFICATION FAILED — ${r.reason}');
+    return 1;
   }
-  stderr.writeln('BUNDLE VERIFICATION FAILED — ${r.reason}');
-  return 1;
+  // 原生引擎（jniLibs/<abi>/liblume.so，不入库）：磁盘上有就逐 ABI 核对
+  final nativeEntries = (manifest['native'] as List?) ?? const [];
+  for (final raw in nativeEntries) {
+    if (raw is! Map) continue;
+    final abi = raw['abi'] as String;
+    final path = raw['path'] as String;
+    final f = File('$root/$path');
+    if (!f.existsSync()) {
+      stderr.writeln(
+        'BUNDLE VERIFICATION FAILED — missing native/$abi/liblume.so',
+      );
+      return 1;
+    }
+    final bytes = f.readAsBytesSync();
+    final sha = sha256Hex(bytes);
+    if (bytes.length != raw['bytes'] || sha != raw['sha256']) {
+      stderr.writeln(
+        'BUNDLE VERIFICATION FAILED — native/$abi/liblume.so sha256/bytes mismatch',
+      );
+      return 1;
+    }
+  }
+  stdout.writeln(
+    'BUNDLE VERIFIED — ${r.filesChecked} files'
+    '${nativeEntries.isEmpty ? '' : ' + ${nativeEntries.length} native engines'}, '
+    'key_id=${r.keyId} (ed25519 against pinned public key)',
+  );
+  return 0;
 }
 
 Future<void> main(List<String> argv) async {

@@ -96,6 +96,11 @@ bundle-sign: ## 用签名私钥签 lume_scripts + assets/data 清单（assets/bu
 bundle-verify: ## 端侧同款验签：清单签名 + 每个打包文件 sha256（需先 make data）
 	$(DART) run tool/sign_bundle.dart verify
 
+cert-pin: ## 打印 APK 签名证书 SHA-256（debug keystore；用于 pinnedApkCertSha256）
+	@keytool -list -v -keystore "$${KEYSTORE:-$$HOME/.android/debug.keystore}" \
+		-storepass "$${STOREPASS:-android}" -alias "$${KEY_ALIAS:-androiddebugkey}" 2>/dev/null \
+		| awk '/SHA256:/{gsub(":",""); print tolower($$2); exit}'
+
 bundle-sign-dev: ## 本地开发：生成开发密钥并重签清单（pin 用 --dart-define=LUME_BUNDLE_PUBKEY 覆盖）
 	@mkdir -p build
 	@$(DART) run tool/sign_bundle.dart keygen --key build/dev-bundle.key --key-id dev-local | tee build/dev-bundle.txt | grep -A1 "public key"

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,20 @@ void main() {
     expect(r.ok, isTrue, reason: r.reason);
     expect(r.keyId, isNotNull);
     expect(r.filesChecked, greaterThanOrEqualTo(10));
+  });
+
+  test('真实原生引擎 liblume.so（本地存在时）与签名清单一致', () async {
+    final so = File('android/app/src/main/jniLibs/arm64-v8a/liblume.so');
+    if (!so.existsSync()) return; // jniLibs 不入库，CI 跳过
+    final sigRaw = await _assetBytes(BundleVerifier.signatureAsset);
+    final manifestBytes = await _assetBytes(BundleVerifier.manifestAsset);
+    final r = await BundleVerifier.verifyNative(
+      manifestBytes: manifestBytes,
+      signatureBytes: base64Decode(utf8.decode(sigRaw).trim()),
+      abi: 'arm64-v8a',
+      bytes: so.readAsBytesSync(),
+    );
+    expect(r.ok, isTrue, reason: r.reason);
   });
 
   test('真实打包资产篡改任一脚本 → 端侧验签拒绝（pin 公钥）', () async {

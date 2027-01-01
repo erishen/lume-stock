@@ -86,20 +86,29 @@ class LumeEngine {
     return f;
   }
 
-  static Future<void> _verifyBundle() async {
-    final Uint8List manifestBytes;
-    final Uint8List sigBytes;
+  /// 读取清单 + 签名资产（base64 文本 → 64 字节签名）。失败抛 LumeException。
+  static Future<({Uint8List manifestBytes, Uint8List sigBytes})>
+  _loadManifestAssets() async {
     try {
       final m = await rootBundle.load(BundleVerifier.manifestAsset);
-      manifestBytes = m.buffer.asUint8List(m.offsetInBytes, m.lengthInBytes);
-      // 签名资产是 base64 文本（64 字节 Ed25519 签名），需解码后再验签
+      final manifestBytes = m.buffer.asUint8List(
+        m.offsetInBytes,
+        m.lengthInBytes,
+      );
       final s = await rootBundle.load(BundleVerifier.signatureAsset);
       final sRaw = s.buffer.asUint8List(s.offsetInBytes, s.lengthInBytes);
-      sigBytes = Uint8List.fromList(base64Decode(utf8.decode(sRaw).trim()));
+      final sigBytes = Uint8List.fromList(
+        base64Decode(utf8.decode(sRaw).trim()),
+      );
+      return (manifestBytes: manifestBytes, sigBytes: sigBytes);
     } catch (e) {
       throw LumeException('打包清单/签名缺失，拒绝运行 lume-core', '$e');
     }
-    final manifest = jsonDecode(utf8.decode(manifestBytes)) as Map;
+  }
+
+  static Future<void> _verifyBundle() async {
+    final a = await _loadManifestAssets();
+    final manifest = jsonDecode(utf8.decode(a.manifestBytes)) as Map;
     final files = <String, List<int>>{};
     for (final raw in (manifest['files'] as List? ?? const [])) {
       if (raw is! Map) continue;
@@ -113,12 +122,68 @@ class LumeEngine {
       }
     }
     final r = await BundleVerifier.verify(
-      manifestBytes: manifestBytes,
-      signatureBytes: sigBytes,
+      manifestBytes: a.manifestBytes,
+      signatureBytes: a.sigBytes,
       files: files,
     );
     if (!r.ok) {
       throw LumeException('打包清单验签失败，拒绝运行 lume-core', r.reason);
+    }
+    await _verifyApkCert();
+  }
+
+  /// APK 签名证书 pin（Android）：重打包 APK 会被替换签名证书 → 拒绝运行。
+  /// pin 未配置时跳过（`BundleVerifier.pinnedApkCertSha256` 为空），非 Android 跳过。
+  static Future<void> _verifyApkCert() async {
+    if (!Platform.isAndroid) return;
+    final pin = BundleVerifier.effectiveApkCertSha256.trim();
+    if (pin.isEmpty) return;
+    String? actual;
+    try {
+      actual = await _channel.invokeMethod<String>('signingCertSha256');
+    } on MissingPluginException {
+      actual = null;
+    } on PlatformException {
+      actual = null;
+    }
+    final r = BundleVerifier.verifyApkCert(actualSha256: actual);
+    if (!r.ok) {
+      throw LumeException('APK 签名证书校验失败，拒绝运行 lume-core', r.reason);
+    }
+  }
+
+  /// 原生引擎 `liblume.so` 验签（Android）：从 nativeLibraryDir 执行前，
+  /// 用同一份签名清单核对当前 ABI 的 liblume.so sha256/字节数。
+  static final Map<String, Future<void>> _nativeChecks = {};
+  static Future<void> ensureNativeVerified(String binPath) {
+    final existing = _nativeChecks[binPath];
+    if (existing != null) return existing;
+    final f = _verifyNativeBinary(binPath);
+    _nativeChecks[binPath] = f;
+    f.then(
+      (_) {},
+      onError: (_) {
+        _nativeChecks.remove(binPath); // 失败允许重试
+      },
+    );
+    return f;
+  }
+
+  static Future<void> _verifyNativeBinary(String binPath) async {
+    if (!Platform.isAndroid) return;
+    final a = await _loadManifestAssets();
+    final abi = Directory(binPath).parent.uri.pathSegments
+        .where((s) => s.isNotEmpty)
+        .last;
+    final bytes = await File(binPath).readAsBytes();
+    final r = await BundleVerifier.verifyNative(
+      manifestBytes: a.manifestBytes,
+      signatureBytes: a.sigBytes,
+      abi: abi,
+      bytes: bytes,
+    );
+    if (!r.ok) {
+      throw LumeException('原生引擎 liblume.so 验签失败，拒绝执行', r.reason);
     }
   }
 
@@ -239,6 +304,7 @@ class LumeEngine {
   }) async {
     final bin = await findBinary();
     if (bin == null) return null;
+    await ensureNativeVerified(bin); // Android：liblume.so 必须与签名清单一致
     final scripts = await ensureScripts();
     if (scripts == null) return null;
 

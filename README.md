@@ -258,11 +258,26 @@ make bundle-sign-dev        # 无发布私钥时：生成 build/dev-bundle.key �
                             # 覆盖验签公钥（不改发布的 pin，也不提交开发密钥）
 ```
 
+### A2：原生引擎 `liblume.so` 与 APK 签名证书
+
+签名清单同时覆盖**原生引擎**与**APK 签名证书**：
+
+- **原生引擎**：`tool/sign_bundle.dart sign` 把 `android/app/src/main/jniLibs/<abi>/liblume.so`
+  的 sha256/字节数写入清单 `native[]`（按 ABI 一条）；Android 上 `LumeEngine.ensureNativeVerified(bin)`
+  在 `Process.run` 之前用同一份签名清单核对当前 ABI 的 `liblume.so`——与脚本/数据同样受构建机签名保护，
+  不一致/缺失/ABI 不在清单 → 拒绝执行（fail closed）。`jniLibs` 不入库，CI 仍只验清单签名。
+- **APK 签名证书 pin**：`MainActivity` 新增 `signingCertSha256`（PackageManager 取 APK 签名证书
+  SHA-256，API 28+ 用 `signingInfo`，更低版本用 `signatures`）；`LumeEngine.ensureBundleVerified()`
+  在 Android 上比对 `BundleVerifier.pinnedApkCertSha256`（或 `--dart-define=LUME_APK_CERT_SHA256`），
+  不一致即拒绝（检测重打包）。`make cert-pin` 打印 debug keystore 的证书哈希。
+  **当前 pin 为空 → 该检查未启用**（release 仍用 debug 签名，证书不固定）；填入发布证书哈希后才生效。
+
 **诚实口径（边界）**：
 
-- 这是**同设备供应链 tamper-evident**：能检测「构建后资产被替换 / 夹带未签脚本 / 清单被改写」，
-  因为签名必须由 pin 公钥验证通过；但**公钥与验签代码随 APK 分发**，重打包 APK 可替换公钥
-  与验签逻辑 → **不是 tamper-proof**。
+- 这是**同设备供应链 tamper-evident**：能检测「构建后资产被替换 / 夹带未签脚本 / 清单被改写 /
+  `liblume.so` 被替换 / APK 被重打包（配置证书 pin 后）」，因为签名必须由 pin 公钥验证通过；
+  但**公钥与验签代码随 APK 分发**，重打包 APK 可替换公钥与验签逻辑 → **不是 tamper-proof**；
+  APK 证书 pin 在**未配置时跳过**（不视为通过），更强需 Play Integrity / 硬件密钥认证。
 - **不构成跨物理机器信任根分离**：执行（lume-core）、验签、公钥都在同一台设备、同一信任域；
   真正的跨物理机器信任根分离需要把私钥与验证侧放到另一台物理机（见
   `lume-verified-agent` 的 `make demo-cross-machine`）。
