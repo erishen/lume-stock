@@ -198,9 +198,14 @@ class LumeEngine {
   static Future<String?>? _scriptsFuture;
   static Future<String?> ensureScripts() {
     final f = _scriptsFuture ??= _ensureScripts();
-    f.then((v) {
-      if (v == null) _scriptsFuture = null; // 失败允许重试
-    });
+    f.then(
+      (v) {
+        if (v == null) _scriptsFuture = null; // 失败允许重试
+      },
+      onError: (_) {
+        _scriptsFuture = null; // 验签失败等异常同样允许重试
+      },
+    );
     return f;
   }
 
@@ -230,9 +235,14 @@ class LumeEngine {
   static Future<String?>? _dataDirFuture;
   static Future<String?> ensureDataDir() {
     final f = _dataDirFuture ??= _ensureDataDir();
-    f.then((v) {
-      if (v == null) _dataDirFuture = null; // 失败允许重试
-    });
+    f.then(
+      (v) {
+        if (v == null) _dataDirFuture = null; // 失败允许重试
+      },
+      onError: (_) {
+        _dataDirFuture = null; // 验签失败等异常同样允许重试
+      },
+    );
     return f;
   }
 
